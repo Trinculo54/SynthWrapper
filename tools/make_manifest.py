@@ -1,0 +1,165 @@
+r"""Write the manifest our own synth (SynthWrapper 0.2+) loads: one plain-text file per car beside the converted audio.
+
+  car <name>
+  redline <rpm>                        NormEngineRPM curves take rpm / redline (the converter's --redline, default 7500)
+  rpmscalar <x>                        FH6's per-car RPMScalar (the synth plays game rpm * x); from --car-xml
+  crack <audio>                        a gear crack one-shot (FH6's GearCrack bank); one line each
+  limiter <audio>                      a rev limiter bounce one-shot (FH6's Limiter bank); one line each
+  backfire <audio>                     a backfire pop one-shot (FH6's Backfire bank); one line each
+  throttlebody <audio>                 a throttle body one-shot (FH6's ThrottleBody bank); one line each
+  channel <Engine|Exhaust|Intake|Super>   (Super: the supercharger's set; SynthWrapper plays it in the Intake group)
+  levels <lo> <hi>                     the group's upgrade levels this set plays at (FH2 part Level 0-3 = FH6 Stock, Street,
+                                       Sport, Race); every level if absent
+  when <channel> <lo> <hi>             ... and only while another of the car's groups is at these levels (the Engine group
+                                       plays the merged engine+exhaust set unless a separately recorded exhaust is fitted)
+  set <folder>
+  s <setting> <number>                 every numeric attribute of FH6's <Channel> (MasterVolume, LoopRPMRate, ...)
+  curve <Throttle|NormEngineRPM|...> <n> <key value> x n
+  balmin <n> <key value> x n           GranularBalanceMinCurve
+  balmax <n> <key value> x n           GranularBalanceMaxCurve
+  gearcrack <MinRPM> <Volume> <OnGearDownToo 0|1> <Attack ms> <AttackAmp> <Hold ms> <Decay ms> <SustainAmp> <Release ms>
+  emitter <acc|dec>
+  sweep <audio> <markers>
+  loop <rpm> <cycles> <audio>
+Paths are relative to the EngineSynth folder (backslashes). Audio is float32 mono, 48 kHz, at 16-bit scale. Emitters
+whose audio is all silent (FH6's Intake has no off-throttle sound) are left out. A NormEngineRPM curve the converter
+already baked into a merged set's audio is left out.
+
+Emitters with fewer than 2 loops are left out too (the synth needs a pair to crossfade; FH6's supercharger Dec emitter
+is a sweep only, and its set plays loops only).
+
+One-shots: --crack=, --limiter=, --backfire= and --throttlebody= <glob of WAVs> (decoded from FH6's banks with vgmstream) are
+converted to float32 at 16-bit scale into <EngineSynth>\OneShots\<name>\.
+
+Usage: python -I make_manifest.py [--redline=7500] [--car-xml=<FH6 modularcars xml>] [--crack=<glob>] [--limiter=<glob>]
+           <EngineSynth dir> <fh6-grains dir> <car> <channel>=<set folder>:<FH6 xml name>[:baked][:levels=0-3]
+           [:when=<Channel>/<lo>-<hi>] ...
+"""
+import glob
+import os
+import sys
+import wave
+import xml.etree.ElementTree as ET
+
+import numpy as np
+
+CYCLE_SAMPLES = 60 * 2 * 48000
+
+
+def points(el):
+    pts = sorted((float(p.get("Key")), float(p.get("Value"))) for p in el.iter("Point"))
+    return f"{len(pts)} " + " ".join(f"{k!r} {v!r}" for k, v in pts)
+
+
+def oneshots(es, pattern, kind):
+    """Converts the WAVs matching pattern into EngineSynth\\OneShots\\<bank name>\\; returns manifest lines."""
+    files = sorted(glob.glob(pattern), key=lambda p: (len(p), p))
+    if not files:
+        raise SystemExit(f"no WAVs match {pattern}")
+    name = os.path.basename(files[0]).rsplit("_", 1)[0]
+    rel = os.path.join("OneShots", name)
+    os.makedirs(os.path.join(es, rel), exist_ok=True)
+    out = []
+    for i, f in enumerate(files, 1):
+        w = wave.open(f)
+        if w.getframerate() != 48000 or w.getsampwidth() != 2:
+            raise SystemExit(f"{f}: want 48 kHz 16-bit")
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").reshape(-1, w.getnchannels()).mean(1)
+        dst = os.path.join(rel, f"{i:02d}.f32")
+        x.astype("<f4").tofile(os.path.join(es, dst))
+        out.append(f"{kind} {dst}")
+    print(f"  {kind}: {len(files)} one-shots from {name}")
+    return out
+
+
+def main(argv):
+    redline, car_xml, crack, limiter, backfire, tbody = 7500.0, None, None, None, None, None
+    args = []
+    for a in argv[1:]:
+        if a.startswith("--redline="):
+            redline = float(a.split("=", 1)[1])
+        elif a.startswith("--car-xml="):
+            car_xml = a.split("=", 1)[1]
+        elif a.startswith("--crack="):
+            crack = a.split("=", 1)[1]
+        elif a.startswith("--limiter="):
+            limiter = a.split("=", 1)[1]
+        elif a.startswith("--backfire="):
+            backfire = a.split("=", 1)[1]
+        elif a.startswith("--throttlebody="):
+            tbody = a.split("=", 1)[1]
+        else:
+            args.append(a)
+    es, grains, car = args[0], args[1], args[2]
+    out = [f"car {car}", f"redline {redline:g}"]
+    if car_xml:
+        root = ET.parse(car_xml).getroot()
+        for p in root.iter("Parameter"):
+            if p.get("Name") == "RPMScalar":
+                out.append(f"rpmscalar {float(p.get('Stock'))!r}")
+    if crack:
+        out += oneshots(es, crack, "crack")
+    if limiter:
+        out += oneshots(es, limiter, "limiter")
+    if backfire:
+        out += oneshots(es, backfire, "backfire")
+    if tbody:
+        out += oneshots(es, tbody, "throttlebody")
+    for spec in args[3:]:
+        channel, rest = spec.split("=", 1)
+        parts = rest.split(":")
+        folder, xml_name = parts[0], parts[1]
+        baked = "baked" in parts[2:]
+        opts = dict(p.split("=", 1) for p in parts[2:] if "=" in p)
+        root = ET.parse(os.path.join(grains, xml_name)).getroot()
+        out += [f"channel {channel}"]
+        if "levels" in opts:
+            lo, hi = opts["levels"].split("-")
+            out.append(f"levels {int(lo)} {int(hi)}")
+        if "when" in opts:
+            ch, rng = opts["when"].split("/")
+            lo, hi = rng.split("-")
+            out.append(f"when {ch} {int(lo)} {int(hi)}")
+        out.append(f"set {folder}")
+        for k, v in root.find("Channel").attrib.items():
+            try:
+                out.append(f"s {k} {float(v)!r}")
+            except ValueError:
+                pass
+        for vc in root.iter("VolumeCurve"):
+            if baked and vc.get("InputType") == "NormEngineRPM":
+                continue
+            out.append(f"curve {vc.get('InputType')} {points(vc)}")
+        out.append(f"balmin {points(root.find('GranularBalanceMinCurve'))}")
+        out.append(f"balmax {points(root.find('GranularBalanceMaxCurve'))}")
+        gc = root.find("GearCrack")
+        if gc is not None:
+            g = lambda k: float(gc.get(k))
+            out.append(f"gearcrack {g('MinRPM')!r} {g('Volume')!r} {int(gc.get('OnGearDownToo') == 'True')} {g('AttackLength')!r} "
+                       f"{g('AttackAmplitude')!r} {g('HoldLength')!r} {g('DecayLength')!r} {g('SustainAmplitude')!r} "
+                       f"{g('ReleaseLength')!r}")
+        for txt in sorted(f for f in os.listdir(os.path.join(es, folder)) if f.endswith(".txt")):
+            lines = [l.strip().split(",") for l in open(os.path.join(es, folder, txt)) if l.strip()]
+            kind = [t[1] for t in lines if t[0] == "throttlelevel"][0]
+            gran = [t for t in lines if t[0] == "granular"][0]
+            loops = sorted((float(t[1]), t[2]) for t in lines if t[0] == "loop")
+            audio = [gran[2]] + [f for _, f in loops]
+            if all(np.abs(np.fromfile(os.path.join(es, *a.split("\\")), dtype="<f4")).max() == 0 for a in audio):
+                print(f"  {channel} {kind}: silent, left out")
+                continue
+            if len(loops) < 2:
+                print(f"  {channel} {kind}: {len(loops)} loop(s), left out")
+                continue
+            out += [f"emitter {kind}", f"sweep {gran[2]} {gran[1]}"]
+            for rpm, f in loops:
+                n = os.path.getsize(os.path.join(es, *f.split("\\"))) // 4
+                out.append(f"loop {rpm:.4f} {int(round(n * rpm / CYCLE_SAMPLES))} {f}")
+            print(f"  {channel} {kind}: {len(loops)} loops + sweep")
+    path = os.path.join(es, car + ".synth")
+    with open(path, "w", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    print(f"wrote {path} ({len(out)} lines)")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

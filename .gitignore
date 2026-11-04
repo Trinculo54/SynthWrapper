@@ -1,0 +1,15 @@
+# build output
+build/
+*.dll
+*.exe
+# Python
+__pycache__/
+*.pyc
+# converted FH6 audio and renders: made from the games' files, never committed
+*.f32
+*.wav
+EngineSynth/
+renders/
+proto/p2/
+proto/p3/
+proto/p4/
