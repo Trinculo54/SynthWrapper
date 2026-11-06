@@ -26,7 +26,8 @@ whose audio is all silent (FH6's Intake has no off-throttle sound) are left out.
 already baked into a merged set's audio is left out.
 
 Emitters with fewer than 2 loops are left out too (the synth needs a pair to crossfade; FH6's supercharger Dec emitter
-is a sweep only, and its set plays loops only).
+is a sweep only, and its set plays loops only). A set left with no emitter is left out whole (the synth refuses a car
+with one).
 
 One-shots: --crack=, --limiter=, --backfire= and --throttlebody= <glob of WAVs> (decoded from FH6's banks with vgmstream) are
 converted to float32 at 16-bit scale into <EngineSynth>\OneShots\<name>\.
@@ -112,6 +113,7 @@ def main(argv):
         baked = "baked" in parts[2:]
         opts = dict(p.split("=", 1) for p in parts[2:] if "=" in p)
         root = ET.parse(os.path.join(grains, xml_name)).getroot()
+        start, emitters = len(out), 0
         out += [f"channel {channel}"]
         if "levels" in opts:
             lo, hi = opts["levels"].split("-")
@@ -154,7 +156,13 @@ def main(argv):
             for rpm, f in loops:
                 n = os.path.getsize(os.path.join(es, *f.split("\\"))) // 4
                 out.append(f"loop {rpm:.4f} {int(round(n * rpm / CYCLE_SAMPLES))} {f}")
+            emitters += 1
             print(f"  {channel} {kind}: {len(loops)} loops + sweep")
+        if not emitters:
+            # the synth refuses a set with no emitters ("no emitters"), and so the whole car: leave the set out (an
+            # all-silent FH6 Intake set: the group is silent at those levels, as in FH6)
+            del out[start:]
+            print(f"  {channel} {folder}: no emitter left, set left out")
     path = os.path.join(es, car + ".synth")
     with open(path, "w", newline="\n") as f:
         f.write("\n".join(out) + "\n")
