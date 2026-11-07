@@ -72,6 +72,7 @@ struct Emitter {
     std::vector<Loop> loops;  // ascending rpm
     std::vector<float> sweep;
     std::vector<double> marks, grain_rpm;
+    int top = 0;  // 0.7.1: the highest grain played: the last with a whole cycle recorded after it
 };
 
 struct GearCrack {  // FH6's <GearCrack>: times in ms, amplitudes linear
@@ -135,10 +136,23 @@ inline bool read_f32(const std::wstring& path, std::vector<float>& out) {
     return ok;
 }
 
+// 0.7.0: the number of float32 samples a raw audio file holds, without reading it; -1 if it can't be opened
+inline long long f32_count(const std::wstring& path) {
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return -1;
+    _fseeki64(f, 0, SEEK_END);
+    long long n = _ftelli64(f) / 4;
+    fclose(f);
+    return n;
+}
+
 inline std::wstring widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
 
 // Loads <es_dir>\<car>.synth and its audio. On failure returns false with a reason in err.
-inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Car& car, std::string& err) {
+// check_only (0.7.0): the same parse and checks, but each audio file is only looked at (there, and long enough), not
+// read: fast enough for fh2mod_init, which decides from it whether the car's engine takes its own sound name.
+inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Car& car, std::string& err,
+                     bool check_only = false) {
     std::wstring mpath = es_dir + L"\\" + widen(car_name) + L".synth";
     FILE* f = _wfopen(mpath.c_str(), L"rb");
     if (!f) { err = "no manifest " + car_name + ".synth"; return false; }
@@ -184,6 +198,10 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
         }
         if (key == "crack" || key == "limiter" || key == "backfire" || key == "throttlebody") {
             std::vector<float> x;
+            if (check_only) {
+                if (f32_count(es_dir + L"\\" + widen(rest)) < 16) return bad("can't read one-shot audio");
+                continue;
+            }
             if (!read_f32(es_dir + L"\\" + widen(rest), x) || x.size() < 16) return bad("can't read one-shot audio");
             car.bytes += x.size() * 4;
             (key == "crack" ? car.cracks : key == "limiter" ? car.limiters : key == "backfire" ? car.backfires : car.tbodies)
@@ -226,7 +244,9 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
         if (!em) return bad("no emitter before");
         if (key == "sweep") {
             if (sscanf(rest.c_str(), "%1023s %1023s", a, b) != 2) return bad("bad sweep");
-            if (!read_f32(es_dir + L"\\" + widen(a), em->sweep)) return bad("can't read sweep audio");
+            if (check_only ? f32_count(es_dir + L"\\" + widen(a)) <= 0 : !read_f32(es_dir + L"\\" + widen(a), em->sweep))
+                return bad("can't read sweep audio");
+            if (check_only) em->sweep.assign(1, 0.0f);  // there (the emitter check below wants a sweep)
             FILE* mf = _wfopen((es_dir + L"\\" + widen(b)).c_str(), L"rb");
             if (!mf) return bad("can't read markers");
             while (fscanf(mf, "%lf", &d) == 1) em->marks.push_back(d);
@@ -237,6 +257,12 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
                 if (g <= 0) return bad("markers not increasing");
                 em->grain_rpm.push_back(kCycleSamples / g);
             }
+            // a grain's crossfade carries on into the cycle after it, so the synth plays up to the last grain with
+            // one recorded after it: FH6's sweeps keep 0-105 samples after their last marker, less than a grain, so
+            // that's the one below the last, a few rpm lower (0.7.0 read on past the end, into the first grains)
+            em->top = 0;
+            for (size_t i = 0; i + 1 < em->marks.size(); i++)
+                if (2 * em->marks[i + 1] - em->marks[i] + 2 <= (double)em->sweep.size()) em->top = (int)i;
             car.bytes += em->sweep.size() * 4;
             continue;
         }
@@ -245,7 +271,8 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
             Loop lp;
             lp.rpm = d;
             lp.cycles = ci;
-            if (!read_f32(es_dir + L"\\" + widen(a), lp.x)) return bad("can't read loop audio");
+            if (check_only ? f32_count(es_dir + L"\\" + widen(a)) <= 0 : !read_f32(es_dir + L"\\" + widen(a), lp.x))
+                return bad("can't read loop audio");
             lp.clen = (double)lp.x.size() / ci;
             car.bytes += lp.x.size() * 4;
             if (!em->loops.empty() && lp.rpm <= em->loops.back().rpm) return bad("loops not ascending");
@@ -435,12 +462,16 @@ private:
 
 // ---- voice (per sample) -------------------------------------------------------------------------------------
 
-inline double read_cubic(const std::vector<float>& x, double pos) {  // Catmull-Rom, wrapping
+// Catmull-Rom. A loop wraps round; a sweep doesn't (its ends hold the lowest and highest grains, not each other)
+inline double read_cubic(const std::vector<float>& x, double pos, bool wrap = true) {
     long long n = (long long)x.size();
     double fi = std::floor(pos);
     double f = pos - fi;
     long long i = (long long)fi;
-    auto at = [&](long long j) { j %= n; if (j < 0) j += n; return (double)x[(size_t)j]; };
+    auto at = [&](long long j) {
+        if (wrap) { j %= n; if (j < 0) j += n; } else j = j < 0 ? 0 : j >= n ? n - 1 : j;
+        return (double)x[(size_t)j];
+    };
     double xm1 = at(i - 1), x0 = at(i), x1 = at(i + 1), x2 = at(i + 2);
     return x0 + 0.5 * f * (x1 - xm1 + f * (2 * xm1 - 5 * x0 + 4 * x1 - x2 + f * (3 * (x0 - x1) + x2 - xm1)));
 }
@@ -663,9 +694,9 @@ private:
 
     void new_cycle(const Emitter& em, EmState& st, double rpm) {
         const auto& g = em.grain_rpm;
-        int target = 0;
+        int top = em.top, target = 0;
         double best = std::fabs(g[0] - rpm);
-        for (int i = 1; i < (int)g.size(); i++) {
+        for (int i = 1; i <= top; i++) {
             double d = std::fabs(g[i] - rpm);
             if (d < best) { best = d; target = i; }
         }
@@ -675,7 +706,7 @@ private:
         } else {
             cur = st.cur + st.walk.step();
             int lo = target - half_ < 0 ? 0 : target - half_;
-            int hi = target + half_ > (int)g.size() - 1 ? (int)g.size() - 1 : target + half_;
+            int hi = target + half_ > top ? top : target + half_;
             cur = cur < lo ? lo : cur > hi ? hi : cur;
         }
         st.prev = st.cur < 0 ? cur : st.cur;
@@ -707,8 +738,10 @@ private:
         size_t last = m.size() - 1;
         double gs = m[st.cur], gl = m[(size_t)st.cur + 1 > last ? last : st.cur + 1] - gs;
         double ps = m[st.prev], pl = m[(size_t)st.prev + 1 > last ? last : st.prev + 1] - ps;
-        double main = read_cubic(em.sweep, gs + frac * gl);
-        double tail = read_cubic(em.sweep, ps + (1 + frac) * pl);
+        double main = read_cubic(em.sweep, gs + frac * gl, false);
+        // the previous grain carries on past its end while the new one fades in: into the cycle recorded after it,
+        // which every grain played has (Emitter::top)
+        double tail = read_cubic(em.sweep, ps + (1 + frac) * pl, false);
         double fade = clamp01(frac / gxf_);
         return main * std::sqrt(fade) + tail * std::sqrt(1 - fade);
     }

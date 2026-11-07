@@ -1,4 +1,13 @@
-// SynthWrapper 0.6.0: the synth cars' own tunnel boom (fh6::TunnelVerb: FH6's 12_PGTunnel, loud). The game already
+// SynthWrapper 0.7.1: the synth plays a sweep's grains up to the last with a whole cycle recorded after it (the one
+// below the last: FH6's sweeps end less than a grain after their last marker). The top grain's crossfade read on past
+// the end of the recording, into its first grains.
+// 0.7.0: a car pack's car is never silent. Its SQL gives its engine a stock sound name (pack.ini's
+// engine_sound_base), whose bank and events the game has; the game can't find events for any other name (FMOD Studio
+// looks paths up in the master strings bank, which holds only the stock PG_ names). In fh2mod_init, for each pack car
+// the platform lists with its media name (2.9.0) whose .synth and audio are all there, and with the game's exe as
+// kChecks expect, add_sql gives the engine its own sound name (engine_sound), the name the synth and the swap below
+// key on. Without SynthWrapper, with it off, or with anything missing, nothing is renamed: the stock sound plays.
+// 0.6.0: the synth cars' own tunnel boom (fh6::TunnelVerb: FH6's 12_PGTunnel, loud). The game already
 // sends engine events to its tunnel reverb bus (a Send DSP to return 19, level 0 -> 1 in a tunnel or under a bridge);
 // that level, read from the car's own update, drives a reverb on the synth's sound.
 // 0.5.2 (P5; 0.5.1: a group's siblings are the newest of their channel, levels kept to 0-3; 0.5.2: a
@@ -229,6 +238,8 @@ struct CarMap {
     std::string from;       // where it's listed (for the log)
     std::unique_ptr<GameString> swap; // base_audio as the game's std::string, given to the path builder
     std::string swap_text;
+    std::string car_media;  // 0.7.0: a pack car's media name (platform 2.9.0's 6th column), or ""
+    bool renamed = false;   // 0.7.0: its engine's sound name was set to audio_name by add_sql in fh2mod_init
 };
 std::vector<CarMap> g_cars;
 
@@ -315,6 +326,7 @@ void load_settings() {
     }
     // 0.5.0: car packs' engine sounds, as the platform lists them in fh2-mods\platform-engine-synths.txt:
     //   <sound name> TAB <base car's sound name> TAB <folder> TAB <.synth name without extension> TAB <pack>
+    //   [TAB <car's media name>: platform 2.9.0, for 0.7.0's rename]
     std::wstring list = g_dir.substr(0, g_dir.find_last_of(L"\\/")) + L"\\platform-engine-synths.txt";
     std::string text;
     HANDLE h = CreateFileW(list.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -348,6 +360,7 @@ void load_settings() {
         c.dir        = dir;
         c.synth_name = f[3];
         c.from       = "car pack " + (f.size() > 4 ? f[4] : std::string("?"));
+        c.car_media  = f.size() > 5 ? f[5] : std::string();
         bool dupe    = false;
         for (auto& o : g_cars) dupe |= o.audio_name == c.audio_name;
         if (dupe) {
@@ -1195,6 +1208,84 @@ void make_dsp(Group* g) {
     g->state.store(kReady); // the group's own update attaches it
 }
 
+// 0.7.0: kChecks against the game's exe on disk (fh2mod_init runs before the game's code is there to read). The
+// worker checks the running code again before it hooks anything.
+bool exe_matches(std::string& why) {
+    std::wstring exe = std::wstring(g_api->game_dir ? g_api->game_dir : L"") + L"\\forza_durango_release_final.exe";
+    HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { why = "the game's exe can't be read"; return false; }
+    auto at = [&](uint64_t off, void* out, DWORD n) {
+        LARGE_INTEGER li;
+        li.QuadPart = static_cast<LONGLONG>(off);
+        DWORD got = 0;
+        return SetFilePointerEx(h, li, nullptr, FILE_BEGIN) && ReadFile(h, out, n, &got, nullptr) && got == n;
+    };
+    bool ok = true;
+    uint32_t pe = 0;
+    uint16_t nsec = 0, optsz = 0;
+    ok = at(0x3C, &pe, 4) && at(pe + 6, &nsec, 2) && at(pe + 20, &optsz, 2) && nsec > 0 && nsec < 64;
+    struct Sec { uint32_t vsize, va, rsize, rptr; };
+    std::vector<Sec> secs;
+    for (uint16_t i = 0; ok && i < nsec; i++) {
+        uint32_t v[4];
+        ok = at(pe + 24 + optsz + 40ull * i + 8, v, sizeof v);
+        secs.push_back({v[0], v[1], v[2], v[3]});
+    }
+    for (const auto& c : kChecks) {
+        if (!ok) break;
+        const Sec* s = nullptr;
+        for (const auto& x : secs)
+            if (c.rva >= x.va && c.rva + sizeof c.bytes <= x.va + std::max(x.vsize, x.rsize)) s = &x;
+        uint8_t b[sizeof c.bytes];
+        if (!s || !at(s->rptr + (c.rva - s->va), b, sizeof b) || std::memcmp(b, c.bytes, sizeof b) != 0) {
+            why = std::string(c.name) + " doesn't match this build";
+            ok = false;
+        }
+    }
+    CloseHandle(h);
+    if (!ok && why.empty()) why = "the game's exe isn't laid out as expected";
+    return ok;
+}
+
+// 0.7.0: a car pack's engine sound is a stock one in its SQL (the pack.ini's engine_sound_base), so the car is never
+// silent; for each listed pack car whose .synth and audio are all there, this gives its engine its own sound name
+// (engine_sound: the platform links the base bank under it), which is what the synth and the name swap key on.
+void rename_engines() {
+    std::string why;
+    bool any = false;
+    for (const auto& c : g_cars) any |= !c.car_media.empty();
+    if (!any) {
+        for (const auto& c : g_cars)
+            if (!c.base_audio.empty() && c.car_media.empty())
+                logf("%s (%s): the platform doesn't name its car (2.9.0 does), so its pack's own engine sound name stays "
+                     "as its SQL has it", c.audio_name.c_str(), c.from.c_str());
+        return;
+    }
+    if (!exe_matches(why)) {
+        logf("%s, so car packs keep their stock engine sounds", why.c_str());
+        return;
+    }
+    for (auto& c : g_cars) {
+        if (c.car_media.empty() || c.base_audio.empty() || c.audio_name.size() <= 3) continue;
+        fh6::Car probe;
+        std::string err;
+        if (!fh6::load_car(c.dir, c.synth_name, probe, err, true)) {
+            logf("%s (%s): %s.synth isn't complete (%s), so the car keeps its stock engine sound %s", c.car_media.c_str(),
+                 c.from.c_str(), c.synth_name.c_str(), err.c_str(), c.base_audio.c_str());
+            continue;
+        }
+        // the names are plain (the platform takes letters, digits and _ only), so no quoting beyond the quotes
+        const std::string own = c.audio_name.substr(3); // without "PG_"
+        const std::string sql = "UPDATE Data_Engine SET MediaName = '" + own + "' WHERE EngineID IN (SELECT EngineID FROM "
+                                "List_UpgradeEngine WHERE IsStock = 1 AND Ordinal IN (SELECT Id FROM Data_Car WHERE MediaName = '" +
+                                c.car_media + "' COLLATE NOCASE));";
+        g_api->add_sql(g_mod, sql.c_str());
+        c.renamed = true;
+        logf("%s (%s): its engine sound is %s (the synth's), with %s's events", c.car_media.c_str(), c.from.c_str(),
+             own.c_str(), c.base_audio.c_str());
+    }
+}
+
 bool bytes_match(const Check& c) {
     __try {
         return std::memcmp(reinterpret_cast<const void*>(g_base + c.rva), c.bytes, sizeof c.bytes) == 0;
@@ -1210,7 +1301,8 @@ DWORD WINAPI worker(LPVOID) {
     g_qpc_us = 1e6 / static_cast<double>(f.QuadPart);
     load_cars();
     bool any = false;
-    for (auto& c : g_cars) any |= c.car != nullptr;
+    // a renamed car needs the name swap even if its synth didn't load: else its own sound name finds no events
+    for (auto& c : g_cars) any |= c.car != nullptr || c.renamed;
     if (!any) {
         logf("no car's synth loaded, so nothing changes");
         return 0;
@@ -1287,11 +1379,11 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
     FH2ModInfo info{};
     info.size             = sizeof info;
     info.name             = "SynthWrapper";
-    info.version          = "0.6.0";
+    info.version          = "0.7.1";
     info.github_repo      = nullptr;
     info.platform_version = "2.8.0";
     info.check_updates    = 0;
-    info.description      = "Plays FH6 engine sounds through a synth of its own for the cars listed in SynthWrapper.ini.";
+    info.description      = "Plays FH6 engine sounds through a synth of its own, for car packs' cars and the cars listed in SynthWrapper.ini.";
     g_mod                 = api->register_mod(&info);
     if (!g_mod) return 1;
 
@@ -1312,6 +1404,7 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
         logf("no cars in SynthWrapper.ini, so nothing changes");
         return 0;
     }
+    rename_engines(); // here: add_sql from fh2mod_init is applied with the database the game reads
     if (HANDLE t = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr)) CloseHandle(t);
     return 0;
 }

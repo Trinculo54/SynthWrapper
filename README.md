@@ -66,6 +66,6 @@ ways:
 
 ## Status
 
-0.6.0, private, for the Mustang GTD car pack. It checks 24 code signatures of the game exe at start and stays off on
+0.7.1, private, for the car packs. It checks 24 code signatures of the game exe at start and stays off on
 another build. The scripts in `proto/` point at local data folders (converted sets, recorded drives) outside the
 repository.
