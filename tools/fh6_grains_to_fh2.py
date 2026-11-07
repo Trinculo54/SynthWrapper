@@ -261,7 +261,9 @@ def convert_set(channel, set_dirs, out_root, redline):
                 marks = [float(x) for x in raw.decode().split()]
                 wav = mix_sweep(t[2], marks)
                 length = converted[t[2]][1]
-                if marks[-1] >= length or any(b <= a for a, b in zip(marks, marks[1:])):
+                # markers are grain boundaries: the last one is where the last grain ends, which may be the
+                # recording's last sample (12 of FH6's 1,084 sets), never past it
+                if marks[-1] > length or any(b <= a for a, b in zip(marks, marks[1:])):
                     raise ValueError(f"{dat}: markers don't fit {t[2]} ({len(marks)} marks, last {marks[-1]}, {length} samples)")
                 out.append(f"granular,{set_name}\\{dat},{wav}")
                 granulars += 1
