@@ -285,7 +285,8 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
         if (s.emitters.empty()) { err = s.channel + ": no emitters"; return false; }
         for (auto& e : s.emitters)
             if (e.loops.size() < 2 || e.sweep.empty()) { err = s.channel + ": emitter needs 2+ loops and a sweep"; return false; }
-        if (s.get("GranularRPMRate", 0) <= s.get("LoopRPMRate", 0)) { err = s.channel + ": bad LoopRPMRate/GranularRPMRate"; return false; }
+        // equal rates are a switch from loops to grains at that rate (FH6's electric sets: 3000 and 3000)
+        if (s.get("GranularRPMRate", 0) < s.get("LoopRPMRate", 0)) { err = s.channel + ": bad LoopRPMRate/GranularRPMRate"; return false; }
     }
     if (car.sets.empty()) { err = "no channels"; return false; }
     return true;
@@ -314,7 +315,7 @@ struct Control {
         } else {
             rate += (r - rate) * (1 - std::exp(-dt / t.rate_tau));
         }
-        double sh = clamp01((rate - lo) / (hi - lo));
+        double sh = hi > lo ? clamp01((rate - lo) / (hi - lo)) : (rate >= lo ? 1.0 : 0.0);  // 0.7.3: equal: a switch
         sh = std::fmin(sh, s.balmax.empty() ? 1.0 : s.balmax.at(rpm));
         sh = std::fmax(sh, s.balmin.empty() ? 0.0 : s.balmin.at(rpm));
         if (!started) {
@@ -353,6 +354,7 @@ struct Shaping {
     double stab_from = 0.2, stab_to = 0.8;  // ... or from <= stab_from to >= stab_to ...
     double edge_window = 0.15;               // ... within this many seconds
     double backfire_gap = 0.6, stab_gap = 0.5;  // s, shortest time between two triggers
+    double tbody_min_rpm = 3000;  // 0.7.4: a stab at or above this plays the throttle body (it clicked on every blip)
 };
 
 struct Events {
@@ -441,7 +443,7 @@ public:
             since_bf_   = 0;
         }
         // not the throttle coming back after a shift (it goes 0 -> 1 within a tenth of a second every upshift)
-        if (t >= p.stab_to && mn <= p.stab_from && since_stab_ >= p.stab_gap && !ev.shifting) {
+        if (t >= p.stab_to && mn <= p.stab_from && since_stab_ >= p.stab_gap && !ev.shifting && rpm >= p.tbody_min_rpm) {
             ev.throttle_stab = true;
             since_stab_      = 0;
         }
@@ -522,6 +524,7 @@ public:
         if (shots_ && !shots_->tbodies.empty() && ev.throttle_stab) {
             tb_idx_ = pick((int)shots_->tbodies.size(), -1);
             tb_pos_ = 0;
+            tb_level_ = clamp01(rpm / redline_);  // 0.7.4: louder the higher the revs
             ++stabs_played;
         }
     }
@@ -605,6 +608,7 @@ private:
     std::vector<EmState> ems_;
     // P4 one-shots
     int pop_idx_ = -1, tb_idx_ = -1, pops_left_ = 0;
+    double tb_level_ = 1;  // 0.7.4: the playing throttle body's level (rpm / redline at its stab)
     size_t pop_pos_ = 0, tb_pos_ = 0;
     double pop_wait_ = 0;  // samples until the next follow-up pop
 
@@ -677,7 +681,7 @@ private:
         }
         if (tb_idx_ >= 0) {
             const auto& x = shots_->tbodies[(size_t)tb_idx_];
-            if (tb_pos_ < x.size()) y += x[tb_pos_++] * tbody_gain;
+            if (tb_pos_ < x.size()) y += x[tb_pos_++] * tbody_gain * tb_level_;
             else tb_idx_ = -1;
         }
         if (lim > 0 && !shots_->limiters.empty()) {

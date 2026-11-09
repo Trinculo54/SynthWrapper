@@ -1,4 +1,10 @@
-// SynthWrapper 0.7.1: the synth plays a sweep's grains up to the last with a whole cycle recorded after it (the one
+// SynthWrapper 0.7.4: the throttle body plays on a quick stab only at or above ThrottleBodyMinRpm (3,000), as loud
+// as the revs are against the redline; it clicked on every blip from idle, whatever the revs.
+// 0.7.3: a set whose LoopRPMRate equals its GranularRPMRate (FH6's electric sets: 3000 and 3000) is a
+// switch from loops to grains at that rate of rpm change; 0.7.2 refused it, and the car kept its stock sound.
+// 0.7.2: an electric car pack's car (FH6's motor, as FH2's Tesla has its own) is renamed too: its sound name
+// is its Data_Motor's, which the game's bank query reads beside Data_Engine's.
+// 0.7.1: the synth plays a sweep's grains up to the last with a whole cycle recorded after it (the one
 // below the last: FH6's sweeps end less than a grain after their last marker). The top grain's crossfade read on past
 // the end of the recording, into its first grains.
 // 0.7.0: a car pack's car is never silent. Its SQL gives its engine a stock sound name (pack.ini's
@@ -298,6 +304,7 @@ void load_settings() {
     g_tbody_gain    = ini_float(L"Synth", L"ThrottleBodyGain", L"1.0", ini);
     g_backfire_more = ini_float(L"Synth", L"BackfireFollowUpChance", L"0.6", ini);
     g_shaping.backfire_min_rpm = ini_float(L"Synth", L"BackfireMinRpm", L"4000", ini);
+    g_shaping.tbody_min_rpm    = ini_float(L"Synth", L"ThrottleBodyMinRpm", L"3000", ini);
     g_tunnel_on       = GetPrivateProfileIntW(L"Synth", L"TunnelReverb", 1, ini.c_str()) != 0;
     g_tunnel.gain     = ini_float(L"Synth", L"TunnelReverbGain", L"1.0", ini);
     g_tunnel.decay_s  = ini_float(L"Synth", L"TunnelDecayMs", L"2800", ini) / 1000.0;
@@ -1280,6 +1287,11 @@ void rename_engines() {
                                 "List_UpgradeEngine WHERE IsStock = 1 AND Ordinal IN (SELECT Id FROM Data_Car WHERE MediaName = '" +
                                 c.car_media + "' COLLATE NOCASE));";
         g_api->add_sql(g_mod, sql.c_str());
+        // 0.7.2: an electric car's sound name is its motor's (the game's bank query is Data_Engine's UNION Data_Motor's)
+        const std::string motor = "UPDATE Data_Motor SET MediaName = '" + own + "' WHERE MotorID IN (SELECT MotorID FROM "
+                                  "List_UpgradeMotor WHERE IsStock = 1 AND Ordinal IN (SELECT Id FROM Data_Car WHERE "
+                                  "MediaName = '" + c.car_media + "' COLLATE NOCASE));";
+        g_api->add_sql(g_mod, motor.c_str());
         c.renamed = true;
         logf("%s (%s): its engine sound is %s (the synth's), with %s's events", c.car_media.c_str(), c.from.c_str(),
              own.c_str(), c.base_audio.c_str());
@@ -1379,7 +1391,7 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
     FH2ModInfo info{};
     info.size             = sizeof info;
     info.name             = "SynthWrapper";
-    info.version          = "0.7.1";
+    info.version          = "0.7.4";
     info.github_repo      = nullptr;
     info.platform_version = "2.8.0";
     info.check_updates    = 0;

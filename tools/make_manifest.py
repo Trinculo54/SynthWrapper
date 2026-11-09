@@ -32,6 +32,13 @@ with one).
 One-shots: --crack=, --limiter=, --backfire= and --throttlebody= <glob of WAVs> (decoded from FH6's banks with vgmstream) are
 converted to float32 at 16-bit scale into <EngineSynth>\OneShots\<name>\.
 
+One-shot levels: FH6's banks hold every set at about the same level (its 10 backfire sets within 1.5 dB of each other),
+and FH6 mixes them against the engine in its events, which aren't read. So they're set against the car's own engine:
+scaled by the car's stock engine level (its stock Engine set's on-throttle sweep, RMS over its loud part, times
+MasterVolume) over the Mustang GTD's (3447, whose pops and cracks were heard and kept), never above FH6's level. The
+'92 RX-7's engine is 4.8 dB quieter, and its rotary pops played 19.6 dB over it (the GTD's 13.7). Backfires are also
+smoothed a little (taps 1/4 1/2 1/4: -3 dB at 12 kHz): FH6's rotary pops jump 12,688 in one sample, a click.
+
 Usage: python -I make_manifest.py [--redline=7500] [--car-xml=<FH6 modularcars xml>] [--crack=<glob>] [--limiter=<glob>]
            <EngineSynth dir> <fh6-grains dir> <car> <channel>=<set folder>:<FH6 xml name>[:baked][:levels=0-3]
            [:when=<Channel>/<lo>-<hi>] ...
@@ -45,6 +52,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 CYCLE_SAMPLES = 60 * 2 * 48000
+REF_ENGINE_LEVEL = 3447.0  # the Mustang GTD's stock engine level (engine_level()): one-shots play as FH6 has them on it
 
 
 def points(el):
@@ -52,8 +60,17 @@ def points(el):
     return f"{len(pts)} " + " ".join(f"{k!r} {v!r}" for k, v in pts)
 
 
-def oneshots(es, pattern, kind):
-    """Converts the WAVs matching pattern into EngineSynth\\OneShots\\<bank name>\\; returns manifest lines."""
+def loud_rms(path):
+    """A float32 recording's RMS over its loud part (samples over a tenth of its peak)."""
+    x = np.fromfile(path, dtype="<f4").astype(np.float64)
+    a = np.abs(x)
+    on = a > 0.1 * a.max() if a.size and a.max() > 0 else a > 0
+    return float(np.sqrt(np.mean(x[on] ** 2))) if on.any() else 0.0
+
+
+def oneshots(es, pattern, kind, gain=1.0):
+    """Converts the WAVs matching pattern into EngineSynth\\OneShots\\<bank name>\\, times gain (backfires smoothed a
+    little: see One-shot levels); returns manifest lines."""
     files = sorted(glob.glob(pattern), key=lambda p: (len(p), p))
     if not files:
         raise SystemExit(f"no WAVs match {pattern}")
@@ -66,10 +83,13 @@ def oneshots(es, pattern, kind):
         if w.getframerate() != 48000 or w.getsampwidth() != 2:
             raise SystemExit(f"{f}: want 48 kHz 16-bit")
         x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").reshape(-1, w.getnchannels()).mean(1)
+        if kind == "backfire":
+            x = np.convolve(x, [0.25, 0.5, 0.25], mode="same")
+        x = x * gain
         dst = os.path.join(rel, f"{i:02d}.f32")
         x.astype("<f4").tofile(os.path.join(es, dst))
         out.append(f"{kind} {dst}")
-    print(f"  {kind}: {len(files)} one-shots from {name}")
+    print(f"  {kind}: {len(files)} one-shots from {name}" + (f", x{gain:.2f}" if gain != 1 else ""))
     return out
 
 
@@ -98,14 +118,9 @@ def main(argv):
         for p in root.iter("Parameter"):
             if p.get("Name") == "RPMScalar":
                 out.append(f"rpmscalar {float(p.get('Stock'))!r}")
-    if crack:
-        out += oneshots(es, crack, "crack")
-    if limiter:
-        out += oneshots(es, limiter, "limiter")
-    if backfire:
-        out += oneshots(es, backfire, "backfire")
-    if tbody:
-        out += oneshots(es, tbody, "throttlebody")
+    # the channels first (the one-shots' level is set against the engine's), then the one-shots go before them
+    head, out = out, []
+    engine_levels = []  # the stock Engine sets' on-throttle levels (loud_rms x MasterVolume)
     for spec in args[3:]:
         channel, rest = spec.split("=", 1)
         parts = rest.split(":")
@@ -153,6 +168,9 @@ def main(argv):
                 print(f"  {channel} {kind}: {len(loops)} loop(s), left out")
                 continue
             out += [f"emitter {kind}", f"sweep {gran[2]} {gran[1]}"]
+            if channel == "Engine" and kind == "acc" and int(opts.get("levels", "0-3").split("-")[0]) == 0:
+                engine_levels.append(loud_rms(os.path.join(es, *gran[2].split("\\"))) *
+                                     float(root.find("Channel").get("MasterVolume", 1)))
             for rpm, f in loops:
                 n = os.path.getsize(os.path.join(es, *f.split("\\"))) // 4
                 out.append(f"loop {rpm:.4f} {int(round(n * rpm / CYCLE_SAMPLES))} {f}")
@@ -163,6 +181,15 @@ def main(argv):
             # all-silent FH6 Intake set: the group is silent at those levels, as in FH6)
             del out[start:]
             print(f"  {channel} {folder}: no emitter left, set left out")
+    level = max(engine_levels, default=0.0)
+    gain = min(1.0, level / REF_ENGINE_LEVEL) if level > 0 else 1.0
+    print(f"  one-shots: the stock engine's level {level:.0f} (the GTD's {REF_ENGINE_LEVEL:.0f}): x{gain:.2f}"
+          + (f" ({20 * np.log10(gain):+.1f} dB)" if gain < 1 else ""))
+    shots = []
+    for pattern, kind in ((crack, "crack"), (limiter, "limiter"), (backfire, "backfire"), (tbody, "throttlebody")):
+        if pattern:
+            shots += oneshots(es, pattern, kind, gain)
+    out = head + shots + out
     path = os.path.join(es, car + ".synth")
     with open(path, "w", newline="\n") as f:
         f.write("\n".join(out) + "\n")
