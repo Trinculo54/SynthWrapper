@@ -507,6 +507,7 @@ struct Drive {
     double nrpm = 0;           // the engine's revs / redline
     double trans = 0;          // the gearbox's output shaft, rpm
     double ntrans = 0;
+    double ntrans_shaft = -1;  // 0.8.2: ntrans as the shaft turns, for the sets it drives (-1: ntrans)
     double game_turbo = -1;    // the game's TurboRPM (0..1), or -1: use the spool model
     double shift_ms = 1e12;    // since the last gear change finished
     double pitch = 1, turbo_pitch = 1;
@@ -520,7 +521,9 @@ inline Ctl drive_set(const Set& set, int src, double scale, Control& control, Sp
                           : d.rpm * d.pitch;
     Ctl c = control.step(set, tune, v, d.thr, d.dt, d.boost);
     if (src != 0 || d.pitch != 1.0) c.nrpm = d.nrpm;  // else it stays -1: the Voice works it out, as before 0.8.0
-    c.ntrans = d.ntrans;
+    // a gearbox whine is silent with the shaft still (FH6's NormTransmissionRPM curves are 0 at 0), whatever holds
+    // ntrans up for the other sets
+    c.ntrans = src == 1 && d.ntrans_shaft >= 0 ? d.ntrans_shaft : d.ntrans;
     if (d.shift_volume) c.vol = set.shift.at(d.shift_ms);  // an empty curve is 1
     return c;
 }

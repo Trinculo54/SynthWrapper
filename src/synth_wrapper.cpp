@@ -913,8 +913,10 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
     }
     d.trans  = s->trans;
     d.ntrans = fh6::clamp01(d.trans / (g_trans_norm > 0 ? g_trans_norm : s->redline));
+    d.ntrans_shaft = d.ntrans;  // 0.8.2: the whine's own, always the game's (it moves on every car seen once driven)
     // Until the game's TransmissionRPM has been seen to move, NormTransmissionRPM curves stay at their top, as before
     // 0.8.0 (which ignored them): a car that hasn't moved yet, or a game that never drives the value, keeps its sound.
+    // 0.8.2: not for a gearbox whine (ntrans_shaft): held at the top, it played at idle until the car moved off.
     if (!l || !(l->trans_max.load(rx) - l->trans_min.load(rx) > 1.0f)) d.ntrans = 1;
     // the game's TurboRPM counts once it has been seen to move (most FH2 cars' banks don't use it)
     if (l && gin.turbo >= 0 && l->turbo_max.load(rx) - l->turbo_min.load(rx) > 0.02f) d.game_turbo = gin.turbo;
