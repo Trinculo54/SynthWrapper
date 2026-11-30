@@ -18,12 +18,18 @@ settings and the new paths, copies the markers, and writes a .eng for the car.
 
 Usage:
   python -I fh6_grains_to_fh2.py <out EngineSynth dir> <car name> [--redline=7500]
-         Engine=<set dir>[+<set dir>] [Exhaust=<set dir>] [Intake=<set dir>]
+         Engine=<set dir>[+<set dir>] [Exhaust=<set dir>] [Intake=<set dir>] [Super=<set dir>] [CSC=<set dir>]
+         [Turbo=<set dir>] [Transmission=<set dir>] [InternalL=<set dir>] [InternalR=<set dir>]
 where <set dir> is a decrypted grain set folder (…\\G_V8SCM_American_Muscle_12_Eng.extracted) with its
 <set>.xml beside it. "Engine=<eng dir>+<exh dir>" mixes sets recorded together (same loops and markers) into one
 channel: give FH2 one synth for them, because two synths drift apart and the mics comb-filter. A channel left out of
 the .eng is muted by SynthWrapper. Each set's MasterVolume, and its NormEngineRPM volume curve (RPM / redline), are
 baked into the mixed audio.
+
+A channel may be given more than once (a set per upgrade level). Super is a positive-displacement supercharger's set,
+CSC a centrifugal one's; Turbo, Transmission and the cabin sets InternalL / InternalR are FH6's other sets (0.8.0).
+FH2's own synth knows only the first three; the rest are for SynthWrapper, which reads make_manifest.py's file and
+not the .eng.
 """
 import os
 import re
@@ -32,8 +38,9 @@ import sys
 import xml.etree.ElementTree as ET
 
 SETTINGS = ["LoopRPMRate", "GranularRPMRate", "RPMBufferZone", "RPMSmoothing", "GranuleXFade", "MinRPM", "MaxRPM"]
-CHANNEL_PREFIX = {"Engine": "Eng", "Exhaust": "Exh", "Intake": "Int", "Super": "DSC"}  # Super: supercharger (P4)
-EMITTER_TYPE = {"Engine": "Eng", "Exhaust": "Exh", "Intake": "Int", "Super": "DSC"}
+CHANNEL_PREFIX = {"Engine": "Eng", "Exhaust": "Exh", "Intake": "Int", "Super": "DSC",  # Super: supercharger (P4)
+                  "CSC": "CSC", "Turbo": "Tbo", "Transmission": "Trn", "InternalL": "InL", "InternalR": "InR"}  # 0.8.0
+EMITTER_TYPE = dict(CHANNEL_PREFIX)
 CYCLE_SAMPLES = 60 * 2 * 48000  # samples * rpm / CYCLE_SAMPLES = engine cycles (one per two revolutions, 48 kHz)
 
 
@@ -245,7 +252,7 @@ def convert_set(channel, set_dirs, out_root, redline):
                 cycles = int(t[3]) if len(t) > 3 and t[3].strip() else round(samples * float(t[1]) / CYCLE_SAMPLES)
                 rpm = cycles * CYCLE_SAMPLES / samples
                 check = samples * float(f"{rpm:.4f}") / CYCLE_SAMPLES
-                if abs(check - round(check)) > 0.01 or abs(rpm - float(t[1])) > 50:
+                if abs(check - round(check)) > 0.01 or abs(rpm - float(t[1])) > max(50.0, 0.01 * float(t[1])):
                     raise ValueError(f"{t[2]}: {cycles} cycles in {samples} samples is {rpm:.1f} rpm, labelled {t[1]}")
                 path = mix_loop(t[2], rpm)
                 out.append(f"loop,{rpm:.4f},{path}")

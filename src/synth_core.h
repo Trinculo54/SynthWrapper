@@ -21,6 +21,19 @@
 //   - A channel's set can be for some upgrade levels only ("levels lo hi": the group's part level, FH2 0-3 = FH6 Stock,
 //     Street, Sport, Race) and only while another of the car's groups is at some levels ("when <channel> lo hi").
 //     Car::pick() chooses the set for a group from those.
+// 0.8.0, the rest of FH6's engine sound:
+//   - A set says what drives it (FH6's ControlParameter): engine RPM, or the gearbox's output speed (the gearbox whine
+//     sets), or the turbo's speed (the turbo sets). The caller works that value out and passes it as Ctl::rpm, with the
+//     engine's own rpm / redline in Ctl::nrpm for the NormEngineRPM curve. ControlValueMin is a floor on it.
+//   - NormTransmissionRPM volume curves (Ctl::ntrans) and GearShiftCompleteVolumeCurve (Ctl::vol: the caller reads
+//     Set::shift at the time since the last shift finished, from the Shaper).
+//   - An emitter may have a single loop (FH6's turbo sets off throttle): it plays at the control value's pitch.
+//   - Spool: a turbo's speed from the game's own value, or from boost and revs when the game has none.
+//   - Shaper: a gear change event (the gear lever), reverse, a blow-off event (a lift with boost built up), and
+//     backfires from the game's own events instead of the lift test (Shaping::backfire_source).
+//   - Shots and LoopTone: sounds played outside a Voice: blow-off valves per upgrade level, the gear lever (inside and
+//     outside the car), electric cars' reverse tone.
+//   - A Voice's gain is ramped inside a block when it changes (the settings page's sliders move it while it plays).
 //
 // Audio is float32 mono at 48 kHz on a 16-bit scale (the converter's output); Voice output is scaled to +-1.
 #pragma once
@@ -89,6 +102,8 @@ struct Set {
     int lvl_lo = -100, lvl_hi = 100;           // P5: the group's levels this set plays at
     std::string when;                          // P5: ... while this channel's group
     int when_lo = -100, when_hi = 100;         //     is at these levels
+    std::string control = "EngineRPM";         // 0.8.0: FH6's ControlParameter: what drives the set
+    Curve shift;                               // 0.8.0: FH6's GearShiftCompleteVolumeCurve (ms since a shift -> volume)
     std::vector<Emitter> emitters;  // the non-silent ones, acc first
     double get(const char* name, double def) const {
         auto it = s.find(name);
@@ -101,6 +116,40 @@ struct Car {
     double redline = 7500;  // NormEngineRPM curves take rpm / redline
     double rpm_scalar = 1;  // FH6's RPMScalar: the synth plays game rpm * this
     std::vector<std::vector<float>> cracks, limiters, backfires, tbodies;  // one-shots
+    // 0.8.0: blow-off valve sounds (a bank per range of turbo upgrade levels), the gear lever heard inside and outside
+    // the car, the reverse tone
+    struct Bank {
+        int kind = 0;  // 0 = a turbo's, 1 = a centrifugal supercharger's
+        int lo = -100, hi = 100;
+        int size = 1;  // FH6 has three of each: 0 small, 1 medium, 2 large (how much boost is let go)
+        std::string dir;
+        std::vector<std::vector<float>> shots;
+    };
+    std::vector<Bank> bovs;
+    std::vector<std::vector<float>> gears_in, gears_out, avas;
+    // The bank of this kind for this level and size: its level's when there is one (else the first level range
+    // listed), and of those the nearest size.
+    const Bank* bov_bank(int kind, int level, int size = 1) const {
+        auto off = [&](const Bank& b) { return b.size > size ? b.size - size : size - b.size; };
+        const Bank* best = nullptr;
+        bool best_in     = false;
+        for (auto& b : bovs) {
+            if (b.kind != kind) continue;
+            bool in = level >= b.lo && level <= b.hi;
+            if (!best) {
+                best    = &b;
+                best_in = in;
+            } else if (in != best_in) {
+                if (in) {
+                    best    = &b;
+                    best_in = true;
+                }
+            } else if ((in || (b.lo == best->lo && b.hi == best->hi)) && off(b) < off(*best)) {
+                best = &b;
+            }
+        }
+        return best;
+    }
     std::vector<Set> sets;
     size_t bytes = 0;
     const Set* find(const std::string& channel) const {
@@ -148,6 +197,21 @@ inline long long f32_count(const std::wstring& path) {
 
 inline std::wstring widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
 
+// 0.8.1: the k-th other spelling of a sound name (k >= 1): its letters' case flipped by k's bits, the first letter by
+// bit 0. "" when the name has too few letters for k. The game keeps one bank per lower-cased path and finds a file
+// whatever its case, so every spelling is the same bank, and each is a different name to tell cars apart by.
+inline std::string case_variant(const std::string& name, unsigned k) {
+    std::string out = name;
+    unsigned bit = 0;
+    for (char& ch : out) {
+        bool lower = ch >= 'a' && ch <= 'z', upper = ch >= 'A' && ch <= 'Z';
+        if ((!lower && !upper) || bit >= 31) continue;
+        if (k >> bit & 1) ch = static_cast<char>(lower ? ch - 32 : ch + 32);
+        ++bit;
+    }
+    return k != 0 && (k >> bit) == 0 ? out : std::string();
+}
+
 // Loads <es_dir>\<car>.synth and its audio. On failure returns false with a reason in err.
 // check_only (0.7.0): the same parse and checks, but each audio file is only looked at (there, and long enough), not
 // read: fast enough for fh2mod_init, which decides from it whether the car's engine takes its own sound name.
@@ -174,7 +238,7 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
         p += used;
         for (int i = 0; i < n; i++) {
             double k, v;
-            if (sscanf(p, "%lf %lf%n", &k, &v, &used) != 2) return false;
+            if (sscanf(p, "%lf %lf%n", &k, &v, &used) != 2 || !std::isfinite(k) || !std::isfinite(v)) return false;
             p += used;
             if (!c.k.empty() && k < c.k.back()) return false;
             c.k.push_back(k);
@@ -191,12 +255,49 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
         int ci;
         auto bad = [&](const char* why) { err = std::string(why) + " at line " + std::to_string(li + 1); return false; };
         if (key == "car") continue;
-        if (key == "redline") { if (sscanf(rest.c_str(), "%lf", &car.redline) != 1 || car.redline < 1000) return bad("bad redline"); continue; }
+        if (key == "redline") { if (sscanf(rest.c_str(), "%lf", &car.redline) != 1 || !(car.redline >= 1000 && car.redline < 1e6)) return bad("bad redline"); continue; }
         if (key == "rpmscalar") {
-            if (sscanf(rest.c_str(), "%lf", &car.rpm_scalar) != 1 || car.rpm_scalar < 0.25 || car.rpm_scalar > 4) return bad("bad rpmscalar");
+            if (sscanf(rest.c_str(), "%lf", &car.rpm_scalar) != 1 || !(car.rpm_scalar >= 0.25 && car.rpm_scalar <= 4)) return bad("bad rpmscalar");
             continue;
         }
-        if (key == "crack" || key == "limiter" || key == "backfire" || key == "throttlebody") {
+        if (key == "bov" || key == "cbov") {  // 0.8.0: <level lo> <level hi> <path>
+            int lo = 0, hi = 0, used = 0;
+            if (sscanf(rest.c_str(), "%d %d %n", &lo, &hi, &used) != 2 || used <= 0 || (size_t)used >= rest.size())
+                return bad("bad blow-off line");
+            std::string path = rest.substr((size_t)used);
+            int size = 1;  // an optional size word before the path
+            static const char* const kSizes[] = {"small ", "medium ", "large "};
+            for (int i = 0; i < 3; ++i)
+                if (path.rfind(kSizes[i], 0) == 0) {
+                    size = i;
+                    path = path.substr(std::strlen(kSizes[i]));
+                    break;
+                }
+            if (path.find_first_not_of(' ') == std::string::npos) return bad("bad blow-off line");
+            path.erase(0, path.find_first_not_of(' '));
+            if (check_only) {
+                if (f32_count(es_dir + L"\\" + widen(path)) < 16) return bad("can't read one-shot audio");
+                continue;
+            }
+            std::vector<float> x;
+            if (!read_f32(es_dir + L"\\" + widen(path), x) || x.size() < 16) return bad("can't read one-shot audio");
+            car.bytes += x.size() * 4;
+            std::string dir = path.substr(0, path.find_last_of("\\/"));
+            int kind = key == "cbov" ? 1 : 0;
+            if (car.bovs.empty() || car.bovs.back().kind != kind || car.bovs.back().lo != lo || car.bovs.back().hi != hi ||
+                car.bovs.back().size != size || car.bovs.back().dir != dir) {
+                car.bovs.emplace_back();
+                car.bovs.back().kind = kind;
+                car.bovs.back().lo   = lo;
+                car.bovs.back().hi   = hi;
+                car.bovs.back().size = size;
+                car.bovs.back().dir  = dir;
+            }
+            car.bovs.back().shots.push_back(std::move(x));
+            continue;
+        }
+        if (key == "crack" || key == "limiter" || key == "backfire" || key == "throttlebody" || key == "gearin" ||
+            key == "gearout" || key == "avas") {
             std::vector<float> x;
             if (check_only) {
                 if (f32_count(es_dir + L"\\" + widen(rest)) < 16) return bad("can't read one-shot audio");
@@ -204,7 +305,8 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
             }
             if (!read_f32(es_dir + L"\\" + widen(rest), x) || x.size() < 16) return bad("can't read one-shot audio");
             car.bytes += x.size() * 4;
-            (key == "crack" ? car.cracks : key == "limiter" ? car.limiters : key == "backfire" ? car.backfires : car.tbodies)
+            (key == "crack" ? car.cracks : key == "limiter" ? car.limiters : key == "backfire" ? car.backfires :
+             key == "throttlebody" ? car.tbodies : key == "gearin" ? car.gears_in : key == "gearout" ? car.gears_out : car.avas)
                 .push_back(std::move(x));
             continue;
         }
@@ -220,7 +322,14 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
             set->when = a;
             continue;
         }
-        if (key == "s") { if (sscanf(rest.c_str(), "%1023s %lf", a, &d) != 2) return bad("bad setting"); set->s[a] = d; continue; }
+        if (key == "s") {
+            // a number that isn't one (nan, inf) would reach the mixer; a set plays at rpm * ControlValueFactor
+            if (sscanf(rest.c_str(), "%1023s %lf", a, &d) != 2 || !std::isfinite(d) ||
+                (std::strcmp(a, "ControlValueFactor") == 0 && d <= 0))
+                return bad("bad setting");
+            set->s[a] = d;
+            continue;
+        }
         if (key == "curve") {
             if (sscanf(rest.c_str(), "%1023s", a) != 1) return bad("bad curve");
             Curve c;
@@ -230,12 +339,16 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
         }
         if (key == "balmin") { if (!points(rest.c_str(), set->balmin)) return bad("bad balmin"); continue; }
         if (key == "balmax") { if (!points(rest.c_str(), set->balmax)) return bad("bad balmax"); continue; }
+        if (key == "control") { if (rest.empty()) return bad("bad control"); set->control = rest; continue; }  // 0.8.0
+        if (key == "shiftcurve") { if (!points(rest.c_str(), set->shift)) return bad("bad shiftcurve"); continue; }
         if (key == "gearcrack") {
             GearCrack& g = set->crack;
             int down = 0;
             if (sscanf(rest.c_str(), "%lf %lf %d %lf %lf %lf %lf %lf %lf", &g.min_rpm, &g.volume, &down, &g.attack, &g.attack_amp,
                        &g.hold, &g.decay, &g.sustain_amp, &g.release) != 9)
                 return bad("bad gearcrack");
+            for (double v : {g.min_rpm, g.volume, g.attack, g.attack_amp, g.hold, g.decay, g.sustain_amp, g.release})
+                if (!std::isfinite(v)) return bad("bad gearcrack");
             g.on = true;
             g.down_too = down != 0;
             continue;
@@ -267,7 +380,7 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
             continue;
         }
         if (key == "loop") {
-            if (sscanf(rest.c_str(), "%lf %d %1023s", &d, &ci, a) != 3 || d <= 0 || ci < 1) return bad("bad loop");
+            if (sscanf(rest.c_str(), "%lf %d %1023s", &d, &ci, a) != 3 || !(d > 0 && d < 1e9) || ci < 1) return bad("bad loop");
             Loop lp;
             lp.rpm = d;
             lp.cycles = ci;
@@ -284,7 +397,7 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
     for (auto& s : car.sets) {
         if (s.emitters.empty()) { err = s.channel + ": no emitters"; return false; }
         for (auto& e : s.emitters)
-            if (e.loops.size() < 2 || e.sweep.empty()) { err = s.channel + ": emitter needs 2+ loops and a sweep"; return false; }
+            if (e.loops.empty() || e.sweep.empty()) { err = s.channel + ": emitter needs a loop and a sweep"; return false; }
         // equal rates are a switch from loops to grains at that rate (FH6's electric sets: 3000 and 3000)
         if (s.get("GranularRPMRate", 0) < s.get("LoopRPMRate", 0)) { err = s.channel + ": bad LoopRPMRate/GranularRPMRate"; return false; }
     }
@@ -296,6 +409,10 @@ inline bool load_car(const std::wstring& es_dir, const std::string& car_name, Ca
 
 struct Ctl {
     double rpm = 0, thr = 0, share = 0, acc = 0, boost = 0;  // rpm: engine rpm (the Voice applies ControlValueFactor)
+    // 0.8.0
+    double nrpm = -1;   // rpm / redline for the NormEngineRPM curve; < 0 = work it out from rpm (a set driven by the engine)
+    double ntrans = 0;  // gearbox output speed / redline, for the NormTransmissionRPM curve
+    double vol = 1;     // extra volume: FH6's GearShiftCompleteVolumeCurve
 };
 
 inline double clamp01(double x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
@@ -305,6 +422,8 @@ struct Control {
     double prev_rpm = 0, rate = 0, share = 0, acc = 0;
     // rpm, thr: this block's values; dt: block length in seconds.
     Ctl step(const Set& s, const Tune& t, double rpm_in, double thr, double dt, double boost = 0) {
+        // 0.8.0: FH6's ControlValueMin, a floor on the value that drives the set (0 in nearly every set)
+        rpm_in = std::fmax(rpm_in, s.get("ControlValueMin", 0));
         // the set's own units: rpm * ControlValueFactor (rates and balance curves are in those)
         double rpm = rpm_in * s.get("ControlValueFactor", 1);
         double r = started ? std::fabs(rpm - prev_rpm) / dt : 0.0;
@@ -338,7 +457,73 @@ struct GameIn {
     double rpm = 0, thr = 0, clutch = 0, pos_torque = 0, neg_torque = 0;
     int gear = 0;
     double boost = 0;  // P4: +0x64, 0..1 (follows throttle on the GTD's supercharger)
+    // 0.8.0 (kept at the end: this is brace-initialised from the first seven)
+    double gear_ratio = 0;  // the Engine group's +0x88: negative in reverse; 0 = not known
+    double trans_rpm = 0;   // the Engine group's +0x8C: the gearbox's output shaft, negative in reverse
+    double turbo = -1;      // the Intake group's +0x80, 0..1; < 0 = the game isn't driving it
+    int view = -1;          // +0x70: the camera (3 chase, 2 bumper or hood, 1 cockpit); -1 = not known
+    int backfires = -1;     // how many backfires the game has flagged for this car (the Exhaust group's +0x91); -1 = not known
 };
+
+// 0.8.0: a turbo's speed, 0..1: the game's own value when it drives one, else a model: boost spins it up (quicker
+// than it spins down) and the revs give the top speed it reaches.
+struct Spool {
+    double cur = 0;
+    bool started = false;
+    double step(double game, double boost, double nrpm, double dt) {
+        double target = game >= 0 ? clamp01(game) : (0.12 + 0.88 * std::sqrt(clamp01(boost))) * (0.5 + 0.5 * clamp01(nrpm));
+        if (!started) {
+            cur     = target;
+            started = true;
+            return cur;
+        }
+        double tau = game >= 0 ? 0.05 : target > cur ? 0.25 : 0.8;
+        cur += (target - cur) * (1 - std::exp(-dt / tau));
+        return cur;
+    }
+};
+
+// 0.8.0: what drives a set, from FH6's ControlParameter: 0 the engine's revs (ElectricMotorRPM too), 1 the gearbox's
+// output shaft, 2 the turbo's speed.
+inline int src_of(const Set* set) {
+    if (!set) return 0;
+    return set->control == "TransmissionRPM" ? 1 : set->control == "TurboRPM" ? 2 : 0;
+}
+
+// The top of a set's range in the game's units (its highest loop, or MaxRPM when that is lower, over its factor):
+// what a turbo's speed of 1 plays.
+inline double top_of(const Set* set) {
+    double top = 0;
+    for (auto& e : set->emitters)
+        for (auto& l : e.loops) top = l.rpm > top ? l.rpm : top;
+    double mx = set->get("MaxRPM", 1e9), f = set->get("ControlValueFactor", 1);
+    if (top <= 0 || mx < top) top = mx;
+    return f > 0 ? top / f : top;
+}
+
+// One block's values for every set of a synth.
+struct Drive {
+    double rpm = 0, thr = 0, dt = 0, boost = 0;
+    double nrpm = 0;           // the engine's revs / redline
+    double trans = 0;          // the gearbox's output shaft, rpm
+    double ntrans = 0;
+    double game_turbo = -1;    // the game's TurboRPM (0..1), or -1: use the spool model
+    double shift_ms = 1e12;    // since the last gear change finished
+    double pitch = 1, turbo_pitch = 1;
+    bool shift_volume = true;  // apply FH6's GearShiftCompleteVolumeCurve
+};
+
+inline Ctl drive_set(const Set& set, int src, double scale, Control& control, Spool& spool, const Tune& tune,
+                     const Drive& d) {
+    double v = src == 1   ? d.trans
+               : src == 2 ? spool.step(d.game_turbo, d.boost, d.nrpm, d.dt) * scale * d.turbo_pitch
+                          : d.rpm * d.pitch;
+    Ctl c = control.step(set, tune, v, d.thr, d.dt, d.boost);
+    if (src != 0 || d.pitch != 1.0) c.nrpm = d.nrpm;  // else it stays -1: the Voice works it out, as before 0.8.0
+    c.ntrans = d.ntrans;
+    if (d.shift_volume) c.vol = set.shift.at(d.shift_ms);  // an empty curve is 1
+    return c;
+}
 
 struct Shaping {
     double rpm_tau = 0.15;        // s, RPM easing (hides the game's ~2.4 Hz drivetrain shuffle)
@@ -355,6 +540,12 @@ struct Shaping {
     double edge_window = 0.15;               // ... within this many seconds
     double backfire_gap = 0.6, stab_gap = 0.5;  // s, shortest time between two triggers
     double tbody_min_rpm = 3000;  // 0.7.4: a stab at or above this plays the throttle body (it clicked on every blip)
+    // 0.8.0
+    int backfire_source = 0;      // 0 = the lift test above; 1 = the game's own backfire events (GameIn::backfires)
+    double bov_min_boost = 0.35;  // a lift with at least this much boost built up opens the blow-off valve
+    double bov_boost_tau = 0.5;   // s, how long built-up boost still counts once it drops
+    double bov_gap = 0.4;         // s, shortest time between two
+    double settle = 0.25;         // s after a car appears in which a gear change isn't a shift (its gear settling)
 };
 
 struct Events {
@@ -365,6 +556,12 @@ struct Events {
     bool backfire = false;                    // P4: a throttle lift at high RPM, clutch out, not on the limiter
     bool throttle_stab = false;               // P4: a quick throttle stab open
     bool off_throttle = false;                // P4: throttle (raw) below lift_to (follow-up pops stop when it rises)
+    // 0.8.0
+    bool gear_change = false;                 // the gear number changed this block (the gear lever)
+    bool reverse = false;                     // in reverse (the game's gear ratio is negative)
+    double bov = 0;                           // > 0: a blow-off valve opens this block, this loud (0..1)
+    double bov_boost = 0;                     // ... and the boost that had built up (which of FH6's three sizes plays)
+    bool pop_only = false;                    // this backfire is one of the game's own: one pop, no follow-ups
 };
 
 class Shaper {
@@ -387,18 +584,29 @@ public:
             gear_    = in.gear;
             started_ = true;
         }
+        life_ += dt;
         if (in.gear != gear_) {
             ev.upshift   = gear_ > 0 && in.gear > gear_;
             ev.downshift = in.gear > 0 && in.gear < gear_;
+            ev.gear_change = life_ > p.settle;  // 0.8.0
+            shift_pending_ = true;
             since_shift_ = 0;
             gear_        = in.gear;
         } else {
             since_shift_ += dt;
         }
+        ev.reverse = in.gear_ratio < 0;
         since_cut_ = cut ? 0 : since_cut_ + dt;
         ev.cut     = cut;
         bool clutch_in = in.clutch > 0.05;
         ev.shifting    = clutch_in || since_shift_ < p.shift_window;
+        // 0.8.0: a shift is finished once the gear has changed and the clutch is back out
+        if (shift_pending_ && !clutch_in) {
+            shift_pending_ = false;
+            since_done_    = 0;
+        } else {
+            since_done_ += dt;
+        }
         // Throttle: through a clutch-in (a shift) or a fuel cut the game's throttle drops for a moment though the
         // driver's foot doesn't; keep the value from before, for at most hold_max.
         if ((clutch_in || cut) && held_ > 0.5 && hold_t_ < p.hold_max) {
@@ -437,10 +645,29 @@ public:
         since_bf_ += dt;
         since_stab_ += dt;
         ev.off_throttle = t <= p.lift_to;
-        if (t <= p.lift_to && mx >= p.lift_from && in.clutch < 0.5 && limiter_ == 0 && rpm >= p.backfire_min_rpm &&
-            since_bf_ >= p.backfire_gap) {
+        // 0.8.0: the game's own backfire events (a count that goes up), when asked for
+        bool game_bf = in.backfires >= 0 && game_bf_ >= 0 && in.backfires != game_bf_;
+        if (in.backfires >= 0) game_bf_ = in.backfires;
+        if (p.backfire_source == 1) {
+            if (game_bf && since_bf_ >= 0.06) {
+                ev.backfire = true;
+                ev.pop_only = true;
+                since_bf_   = 0;
+            }
+        } else if (t <= p.lift_to && mx >= p.lift_from && in.clutch < 0.5 && limiter_ == 0 && rpm >= p.backfire_min_rpm &&
+                   since_bf_ >= p.backfire_gap) {
             ev.backfire = true;
             since_bf_   = 0;
+        }
+        // 0.8.0: the blow-off valve: the throttle closing with boost built up (a shift's lift too). Boost drops with
+        // the throttle, so what counts is its peak over the last moments.
+        boost_peak_ = std::fmax(in.boost, boost_peak_ * std::exp(-dt / p.bov_boost_tau));
+        since_bov_ += dt;
+        if (t <= p.stab_from && mx >= p.lift_from && boost_peak_ >= p.bov_min_boost && since_bov_ >= p.bov_gap) {
+            ev.bov      = clamp01(0.4 + 0.6 * boost_peak_);
+            ev.bov_boost = boost_peak_;
+            since_bov_  = 0;
+            boost_peak_ = 0;
         }
         // not the throttle coming back after a shift (it goes 0 -> 1 within a tenth of a second every upshift)
         if (t >= p.stab_to && mn <= p.stab_from && since_stab_ >= p.stab_gap && !ev.shifting && rpm >= p.tbody_min_rpm) {
@@ -449,6 +676,8 @@ public:
         }
     }
     double boost() const { return boost_; }
+    // 0.8.0: ms since the last shift finished (very large before the first)
+    double since_shift_done_ms() const { return since_done_ * 1000.0; }
 
 private:
     bool started_ = false;
@@ -460,6 +689,10 @@ private:
     double hist_[kHist] = {};
     int hn_ = 0;
     double held_boost_ = 0, cur_boost_ = 0, boost_ = 0, since_bf_ = 1e9, since_stab_ = 1e9;
+    // 0.8.0
+    double life_ = 0, since_done_ = 1e9, boost_peak_ = 0, since_bov_ = 1e9;
+    bool shift_pending_ = false;
+    int game_bf_ = -1;
 };
 
 // ---- voice (per sample) -------------------------------------------------------------------------------------
@@ -490,6 +723,7 @@ class Voice {
 public:
     Tune tune;
     double gain = 1.0;  // extra gain on top of the set's own (the ini's)
+    double shot_gain = -1;  // 0.8.0: the one-shots' own gain, apart from the set's; < 0 = they follow `gain`
     double crack_gain = 1.0, limiter_gain = 1.0;  // the one-shots' levels (on top of gain)
     double backfire_gain = 1.0, tbody_gain = 1.0;  // P4
     double backfire_more = 0.6;  // P4: chance of each follow-up pop after a backfire (up to 2 more, while off throttle)
@@ -515,7 +749,7 @@ public:
         if (shots_ && !shots_->backfires.empty()) {
             if (ev.backfire) {
                 start_pop();
-                pops_left_ = 2;
+                pops_left_ = ev.pop_only ? 0 : 2;
                 pop_wait_  = next_gap();
                 ++backfires_played;
             }
@@ -542,8 +776,8 @@ public:
             max_rpm_ = s->get("MaxRPM", 1e9);
             master_ = s->get("MasterVolume", 1);
             xfwidth_ = s->get("MaxXFadeRPMRange", 1e9);
-            half_ = (int)s->get("GranularHoldWalkHalfLength", 2);
-            exit_ = (int)s->get("GranularHoldExitThreshold", 4);
+            half_ = (int)std::fmin(std::fmax(s->get("GranularHoldWalkHalfLength", 2), 0), 1e6);
+            exit_ = (int)std::fmin(std::fmax(s->get("GranularHoldExitThreshold", 4), 0), 1e6);
             gxf_ = std::fmax(s->get("GranuleXFade", 0.05), 1e-3);
             auto t = s->curves.find("Throttle");
             thr_curve_ = t == s->curves.end() ? nullptr : &t->second;
@@ -551,6 +785,8 @@ public:
             rpm_curve_ = r == s->curves.end() ? nullptr : &r->second;
             auto b = s->curves.find("NormInductionPressure");
             boost_curve_ = b == s->curves.end() ? nullptr : &b->second;
+            auto tr = s->curves.find("NormTransmissionRPM");
+            trans_curve_ = tr == s->curves.end() ? nullptr : &tr->second;
             factor_ = s->get("ControlValueFactor", 1);
         }
     }
@@ -559,6 +795,12 @@ public:
     void render(float* out, int n, const Ctl& a, const Ctl& b) {
         if (!set_) { for (int j = 0; j < n; j++) out[j] = 0; return; }
         bool loops_on = a.share < 1 || b.share < 1, gran_on = a.share > 0 || b.share > 0;
+        // 0.8.0: the gain may have moved since the last block (a slider): ramp to it
+        double gain0 = last_gain_ < 0 ? gain : last_gain_;
+        last_gain_   = gain;
+        double sg1 = shot_gain < 0 ? gain : shot_gain, sg0 = last_shot_ < 0 ? sg1 : last_shot_;
+        last_shot_ = sg1;
+        bool own_nrpm = a.nrpm >= 0 && b.nrpm >= 0;
         for (int j = 0; j < n; j++) {
             double f = (double)j / n;
             double erpm = a.rpm + (b.rpm - a.rpm) * f;  // engine rpm
@@ -586,11 +828,19 @@ public:
                 y += w * v;
             }
             double g = master_ * (thr_curve_ ? thr_curve_->at(thr) : 1.0);
-            if (rpm_curve_) g *= rpm_curve_->at(clamp01(rpm / factor_ / redline_));
+            if (rpm_curve_) g *= rpm_curve_->at(own_nrpm ? a.nrpm + (b.nrpm - a.nrpm) * f : clamp01(rpm / factor_ / redline_));
             if (boost_curve_) g *= boost_curve_->at(clamp01(a.boost + (b.boost - a.boost) * f));
+            if (trans_curve_) g *= trans_curve_->at(clamp01(a.ntrans + (b.ntrans - a.ntrans) * f));
+            g *= a.vol + (b.vol - a.vol) * f;
             double lim = lim_a_ + (lim_b_ - lim_a_) * f;
-            double v   = y * g * (1 - limiter_duck * lim) + oneshots(lim);
-            out[j] = (float)(v * gain / 32768.0);
+            double gn  = gain0 + (gain - gain0) * f;
+            if (shot_gain < 0) {
+                double v = y * g * (1 - limiter_duck * lim) + oneshots(lim);
+                out[j]   = (float)(v * gn / 32768.0);
+            } else {
+                double v = y * g * (1 - limiter_duck * lim) * gn + oneshots(lim) * (sg0 + (sg1 - sg0) * f);
+                out[j]   = (float)(v / 32768.0);
+            }
         }
     }
 
@@ -603,8 +853,10 @@ private:
     double redline_ = 7500, phase_ = 0, min_rpm_ = 0, max_rpm_ = 1e9, master_ = 1, xfwidth_ = 1e9, gxf_ = 0.05;
     int half_ = 2, exit_ = 4;
     long long cycle_ = INT64_MIN;
-    const Curve *thr_curve_ = nullptr, *rpm_curve_ = nullptr, *boost_curve_ = nullptr;
+    const Curve *thr_curve_ = nullptr, *rpm_curve_ = nullptr, *boost_curve_ = nullptr, *trans_curve_ = nullptr;
     double factor_ = 1;
+    double last_gain_ = -1;  // 0.8.0
+    double last_shot_ = -1;
     std::vector<EmState> ems_;
     // P4 one-shots
     int pop_idx_ = -1, tb_idx_ = -1, pops_left_ = 0;
@@ -713,6 +965,7 @@ private:
             int hi = target + half_ > top ? top : target + half_;
             cur = cur < lo ? lo : cur > hi ? hi : cur;
         }
+        cur = cur < 0 ? 0 : cur > top ? top : cur;  // whatever the manifest's numbers: a grain the sweep has
         st.prev = st.cur < 0 ? cur : st.cur;
         st.cur = cur;
     }
@@ -720,6 +973,10 @@ private:
     double loops(const Emitter& em, double rpm, long long cyc, double frac) const {
         const auto& L = em.loops;
         int nl = (int)L.size();
+        if (nl == 1) {  // 0.8.0: one loop, played at the control value's pitch (it's read by engine-cycle phase)
+            const Loop& l = L[0];
+            return read_cubic(l.x, ((double)(cyc % l.cycles) + frac) * l.clen);
+        }
         int i = 0;
         while (i < nl && L[i].rpm < rpm) ++i;  // numpy searchsorted (left)
         int k = i - 1;
@@ -749,6 +1006,85 @@ private:
         double fade = clamp01(frac / gxf_);
         return main * std::sqrt(fade) + tail * std::sqrt(1 - fade);
     }
+};
+
+// ---- sounds outside the grain sets (SynthWrapper 0.8) -------------------------------------------------------
+
+// One-shots that don't belong to a Voice: blow-off valves, the gear lever. One starting while the last still plays
+// fades that one out over 10 ms.
+class Shots {
+public:
+    void play(const std::vector<float>* x, double amp) {
+        if (!x || x->empty()) return;
+        if (cur_.x) {
+            old_      = cur_;
+            old_fade_ = kFade;
+        }
+        cur_.x   = x;
+        cur_.pos = 0;
+        cur_.amp = amp;
+        ++played;
+    }
+    // Adds what's playing to buf (n samples, +-1 scale). The gain is ramped from the last call's.
+    void add(float* buf, int n, double gain) {
+        double g0  = last_gain_ < 0 ? gain : last_gain_;
+        last_gain_ = gain;
+        if (!cur_.x && !old_.x) return;
+        for (int j = 0; j < n; j++) {
+            double y = 0;
+            if (cur_.x) {
+                if (cur_.pos < cur_.x->size()) y += (*cur_.x)[cur_.pos++] * cur_.amp;
+                else cur_.x = nullptr;
+            }
+            if (old_.x) {
+                if (old_.pos < old_.x->size() && old_fade_ > 0) y += (*old_.x)[old_.pos++] * old_.amp * ((double)old_fade_-- / kFade);
+                else old_.x = nullptr;
+            }
+            buf[j] += (float)(y * (g0 + (gain - g0) * j / n) / 32768.0);
+        }
+    }
+    uint64_t played = 0;
+
+private:
+    struct One {
+        const std::vector<float>* x = nullptr;
+        size_t pos = 0;
+        double amp = 1;
+    };
+    static constexpr int kFade = 480;
+    One cur_, old_;
+    int old_fade_ = 0;
+    double last_gain_ = -1;
+};
+
+// A looped tone that fades in and out over 50 ms: FH6's reverse tone (electric cars). The loop's end is crossfaded
+// into its start over 20 ms.
+class LoopTone {
+public:
+    void add(float* buf, int n, const std::vector<float>& x, bool on, double gain) {
+        const size_t xf = 960, len = x.size();
+        if (len < 4 * xf) return;
+        if (!on && level_ <= 0) {
+            pos_ = 0;
+            return;
+        }
+        const double step = 1.0 / (0.05 * kRate);
+        for (int j = 0; j < n; j++) {
+            level_ += on ? std::fmin(step, 1 - level_) : -std::fmin(step, level_);
+            double y = x[pos_];
+            if (pos_ >= len - xf) {
+                double t = (double)(pos_ - (len - xf)) / xf;
+                y = y * (1 - t) + x[pos_ - (len - xf)] * t;
+            }
+            if (++pos_ >= len) pos_ = xf;
+            buf[j] += (float)(y * level_ * gain / 32768.0);
+        }
+    }
+    bool sounding() const { return level_ > 0; }
+
+private:
+    size_t pos_ = 0;
+    double level_ = 0;
 };
 
 // ---- tunnel reverb (SynthWrapper 0.6) -----------------------------------------------------------------------
@@ -795,6 +1131,7 @@ public:
     }
 
     // Adds the wet sound to buf (n samples); target = the game's tunnel send level (0..1) for this block.
+    void set_gain(double g) { p_.gain = g; }  // 0.8.0: the wet level, while it runs
     void process(float* buf, int n, double target) {
         double ta = 1 - std::exp(-(double)n / kRate / (target > amt_ ? p_.attack_s : p_.release_s));
         double a0 = amt_;
