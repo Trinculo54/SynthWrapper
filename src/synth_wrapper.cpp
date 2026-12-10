@@ -1,4 +1,19 @@
-// SynthWrapper 0.8.2: a car's audio loads when a group of it first needs a synth, not at the start (0.8.1 held every
+// SynthWrapper 0.9.0: FH6's own mix. FH6's car event (media/audio/fmodbanks/GS_ModularCar.bank, a plain FMOD Studio
+// bank) sets every part's level on top of its set: the turbo by its upgrade and the throttle, a supercharger by its
+// upgrade, the camera and boost, the blow-off valve and the gearbox's whine by upgrade and camera, the exhaust louder
+// at idle and on engine braking, backfires by the exhaust's upgrade, the whole car a little louder low down
+// (fh6::Mix in synth_core.h has the numbers). The mixer applies them every block (Fh6Mix, also a row on the Mods
+// page). FH6's compressor on the exhaust, keyed by the limiter's sounds and by backfires. FH6 doesn't play the
+// limiter's sounds themselves on the player's car, only on others', and its sets have no limiter loop for the synth
+// to blend to, so the rev limiter is the engine's own sound: each of the game's fuel cuts reaches the synth as the
+// throttle shut, and the revs follow the bounce (LimiterMode 0; 1 to 3 keep the throttle held and are the earlier
+// ways, with the limiter's recordings over the engine). The gear lever plays in the cockpit only, as in
+// FH6 (GearLeverOutside=1: everywhere). The cockpit is camera view 2, not 1: the game's own events send their inside
+// sounds at View 2 (their View parameter runs 0 to 2), and the group's update (0x141016B74) plays view 3 as view 0.
+// The key is now CockpitView (InteriorView=1 is no longer read). The log says the camera view each time it changes.
+// Two more sounds of FH6's event, both made of the car's backfire sounds and played with FH6's mix only: the bang on
+// an upshift (ShiftBang) and the pops on the overrun (OverrunPops), each a row on the Mods page.
+// 0.8.2: a car's audio loads when a group of it first needs a synth, not at the start (0.8.1 held every
 // listed car's: 975 MB for 11 test packs), and is freed a minute after the last synth that played it went quiet. At
 // the start each car's files are only checked. The supercharger kind: both positive-displacement cars seen in game
 // (the GTD, the Camaro) read 1 at the Intake group's +0x40, which 0.8.0 took to mean a centrifugal one; now 1 means
@@ -98,8 +113,41 @@ constexpr uintptr_t RVA_PATH_BUILDER_BODY = 0x10103D0;
 constexpr uintptr_t RVA_SETTINGS_NAME = 0x101B258;
 // 0.8.2 probe: in the function that sets a group's upgrade levels (game+0x100BCE0), after its own level is stored:
 // rsi is the car's level record (+0x5C + 4 * channel: the group's level, +0x68 the supercharger's, +0x6C the turbo's,
-// +0x80 the selector), rdi the group. +0x70 to +0x7C aren't used for sound; the gearbox's level may be one of them.
+// +0x80 the selector), rdi the group. +0x70 to +0x7C aren't used for sound.
+// 0.9.0: the record is filled at game+0xF77FB0 from the car's own table of part levels (car + 0x4B28 + 4 * (part -
+// 12), by the database's UpgradeTypes.PartEnum): +0x5C intake (part 19), +0x60 camshaft (12: the Engine group's
+// level), +0x64 exhaust (18), +0x68 the higher of the superchargers (27, 28), +0x6C the highest turbo (24 to 26),
+// +0x70 camshaft again, +0x78 weight reduction (40). The gearbox (part 31, car + 0x4B74) isn't in the record.
 constexpr uintptr_t RVA_LEVEL_COPY = 0x100BF06;
+// 0.9.0: the gearbox's own level. Inside the function that fills the level record (game+0xF77FB0), once the part
+// levels are in it (0x140F782E0, mov byte ptr [rbp + 0x99], 0): r13 = the car, rbp = the record. The gearbox is part
+// 31 (UpgradeTypes.PartEnum; List_UpgradeDrivetrainTransmission.Level 0 to 4), so its level is at car + 0x4B28 + 4 *
+// (31 - 12). It is kept by the car's audio object (both callers hand the record to what the car has at + 0x4DE0, slot
+// +0x10, which ends in game+0x100ADA0: the audio object copies it to itself at +0x1F0, and that copy is the one its
+// groups are given) and by what the record says (the car's sound name at +0x8 and the ten numbers from +0x5C). This
+// only knows a car whose record was filled with the hook in; the twenty-second build's way below needs no such luck.
+constexpr uintptr_t RVA_LEVEL_FILLED  = 0xF782E0;
+constexpr uintptr_t RVA_LEVEL_FILL    = 0xF7820D;   // mov eax, [r13 + 0x4B44], the first part level read (the intake's,
+                                                    // part 19): the check of where the car's table is
+constexpr uintptr_t RVA_AUDIO_OF_CAR  = 0xF67099;   // mov rcx, [rdi + 0x4DE0], after the fill: the offset's check
+constexpr uintptr_t RVA_RECORD_KEPT   = 0x100ADFC;  // lea rcx, [rdi + 0x1F0], before the copy: the offset's check
+constexpr uintptr_t OFF_CAR_GEARBOX   = 0x4B74;
+constexpr uintptr_t OFF_CAR_AUDIO     = 0x4DE0;
+constexpr uintptr_t OFF_AUDIO_RECORD  = 0x1F0;
+// 0.9.0, twenty-second build: from a group to its car. What a car keeps at +0x4DE0 isn't the audio object the groups
+// belong to but a go-between (vtable game+0x2E732F8) that queues every call for the audio thread; the audio object
+// itself (vtable game+0x2E73278, whose slot +0x10 is the game+0x100ADA0 above) is at the go-between's +0x18
+// (0x141026B33, mov r8, [rdi + 0x18]: the target handed to the queue). The audio object makes its three groups in
+// game+0x141012670 and keeps them at +0x50, +0x60 and +0x70 (0x14101269C, lea rdi, [rcx + 0x50]; Engine, Exhaust,
+// Intake), giving each its own copy of the level record (+0x1F0). So car + 0x4DE0 -> + 0x18 -> + 0x50 + 0x10 * n is
+// the group, and a car that leads to a group is that group's car, whenever its level record was filled.
+// The cars are seen where each drives its audio, every frame: game+0xF7CC00(car, dt), once it knows the car has an
+// audio object (0x140F7CC30, vxorps xmm2, xmm2, xmm2; vcomiss xmm2, [rcx + 0x4DDC]): rcx = the car.
+constexpr uintptr_t RVA_CAR_AUDIO_UPDATE = 0xF7CC30;
+constexpr uintptr_t RVA_PROXY_TARGET     = 0x1026B33;
+constexpr uintptr_t RVA_AUDIO_GROUPS     = 0x101269C;
+constexpr uintptr_t OFF_PROXY_TARGET     = 0x18;
+constexpr uintptr_t OFF_AUDIO_GROUPS     = 0x50;
 // The engine group's update (rcx = group + 0x1A8).
 constexpr uintptr_t RVA_GROUP_UPDATE  = 0x1016A50;
 constexpr uintptr_t kUpdateThisOffset = 0x1A8;
@@ -122,7 +170,17 @@ constexpr uintptr_t kOffSuperLevel = 0x3C;
 // 0.8.0: more of the group object. The base class has the camera view; each derived group has its own fields after
 // +0x7C (the game's FMOD parameter names: Gear, GearRatio, TransmissionRPM, MissedShift, Backfire, TurboUpgradeLevel,
 // SuperchargerRPM, TurboRPM).
-constexpr uintptr_t OFF_VIEW        = 0x70;  // int: 3 chase, 2 bumper or hood, 1 cockpit
+constexpr uintptr_t OFF_VIEW        = 0x70;  // int, 0 to 3: 2 the cockpit; the game plays 3 as 0 (0.9.0; chase, taken)
+// Twenty-third build: whose car it is. A car's update (game+0xF7CF90) looks the car up among the players' cameras
+// (game+0xF9E970 on what the car has at +0x11D0) and writes whether one was found to the record's +0x16B
+// (0x140F7CFFD: test rax, rax; setne cl; mov [r15 + 0x16B], cl); the same entry gives the camera view, so a car
+// without one always has view 0. Each group's update copies the flag to its +0x74 as an int (0x141026C45) and sends
+// it to its event as the parameter the game calls Focus (named at 0x14100C681, sent at 0x141016BA1). So 1 is the
+// player's car and 0 any other: a Drivatar's, or another player's online.
+constexpr uintptr_t OFF_FOCUS       = 0x74;
+constexpr uintptr_t RVA_FOCUS_FOUND = 0xF7CFFD;
+constexpr uintptr_t RVA_FOCUS_COPY  = 0x1026C45;
+constexpr uintptr_t RVA_FOCUS_SENT  = 0x1016BA1;
 constexpr uintptr_t OFF_GEAR_RATIO  = 0x88;  // float, Engine group: negative in reverse
 constexpr uintptr_t OFF_TRANS_RPM   = 0x8C;  // float, Engine group: the gearbox's output shaft
 constexpr uintptr_t OFF_MISSED      = 0x90;  // byte, Engine group
@@ -225,6 +283,16 @@ template <class T> bool read(uintptr_t a, T& out) {
     }
 }
 
+// 0.9.0, twenty-second build: a read of memory that may be gone (a car that was freed). read() above is only for
+// memory known to be there: this compiler takes a plain read for one that can't fail and leaves the __except out
+// (seen in the code it makes, and in 0.1.7's crash), so a bad address there is a crash. This one asks Windows to
+// copy, which fails cleanly. It costs a system call: not for anything done every frame.
+template <class T> bool peek(uintptr_t a, T& out) {
+    if (a < 0x10000) return false;
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(a), &out, sizeof out, &got) && got == sizeof out;
+}
+
 void read_std_string(uintptr_t s, char* out, size_t cap) {
     out[0] = 0;
     if (s < 0x10000) return;
@@ -271,20 +339,79 @@ fh6::TunnelParams g_tunnel;
 // 0.8.0
 float g_trans_scale = 1.0f;          // the game's TransmissionRPM times this drives a transmission set
 float g_trans_norm  = 0.0f;          // the speed at which NormTransmissionRPM is 1 (0 = the car's redline)
-int g_interior_view = 1;             // the camera view the cabin sets and the inside gear lever play in (-1 = every view)
+int g_interior_view = 2;             // the camera view the cabin sets and the inside gear lever play in (-1 = every view).
+                                     // 0.9.0: 2, the cockpit (the game's own events send their inside sounds at View 2,
+                                     // and its update plays view 3 as view 0); 0.8 took 1, the bonnet or bumper
 std::atomic<int> g_backfire_source{0};  // 0 = the synth's own lift timing, 1 = the game's Backfire flag
-std::atomic<int> g_trans_level{-1};  // which level's transmission set (-1 = the engine's upgrade level)
+std::atomic<int> g_trans_level{-1};  // which level's transmission set (-1 = the gearbox's own upgrade level, the
+                                     // engine's where that isn't known; -2 = the engine's, as before 0.9.0)
+bool g_gear_hooked = false;          // 0.9.0: the gearbox's own level is read (the hook at RVA_LEVEL_FILL is in)
+bool g_car_hooked  = false;          // ... and cars are followed to their groups (the hook at RVA_CAR_AUDIO_UPDATE)
 bool g_shift_volume = true;          // FH6's GearShiftCompleteVolumeCurve
 int g_dsc_selector = 1;              // 0.8.2: the Intake group's +0x40 value that means a positive-displacement
                                      // supercharger (the GTD and the Camaro read 1); another, with one fitted: centrifugal
 float g_bov_medium = 0.55f;          // built-up boost from which FH6's medium blow-off sounds play (below: small)
 float g_bov_large  = 0.80f;          // ... and its large ones
+// 0.9.0: FH6's own mix (fh6::Mix), read from its car event's bank
+std::atomic<int> g_fh6_mix{1};       // each part at the level FH6's event gives it (0: as its set has it, 0.8's mix)
+std::atomic<int> g_limiter_mode{0};  // the rev limiter: 0 the engine's own sound through the game's fuel cuts, the
+                                     // limiter's recordings only keying FH6's compressor on the exhaust (as FH6 routes
+                                     // them on the player's car); the others hold the throttle through a cut: 1 the
+                                     // recordings over the engine (0.8's), 2 the compressor only, 3 both
+bool g_lever_outside = false;        // the gear lever heard in every view (0.8), not in the cockpit only (FH6)
+std::atomic<int> g_other_mix{1};     // a car that isn't the player's gets FH6's levels for such a car (fh6::Mix::
+                                     // of_other; with FH6's mix on only). 0 = mixed like the player's car, as before
+bool g_focus_known = false;          // the game's code is as expected where a group gets its Focus flag
+std::atomic<int> g_low_cut{1};       // fh6::LowCut on each group's finished sound: FH6's master takes the rumble
+                                     // under about 40 Hz off everything it plays. 1 = that, allowing for the 80 Hz
+                                     // high-pass FH2's bank has on a car's engine (the default); 2 = that alone;
+                                     // 0 = neither. The twenty-seventh and twenty-eighth builds had 0 by default
+                                     // (measured in game, FH2's mixer already gives about FH6's low end), but heard
+                                     // in game both ways the user preferred it on (2026-12-09), so 1 again from the
+                                     // thirtieth build
+std::atomic<int> g_fh6_eq{1};        // fh6::Fh6Eq: FH6's master equaliser steps where the low cut is, and the
+                                     // exhaust's own in the player's car event (that one with FH6's mix on only)
+// ... and two sounds of FH6's event that are made of the car's backfire sounds (with FH6's mix on only)
+std::atomic<int> g_shift_bang{1};    // the bang with an upshift at high revs on the throttle
+std::atomic<int> g_overrun{1};       // the pops on the overrun, from 2,000 rpm with the throttle shut
+std::atomic<int> g_cam_lope{1};      // FH6's cam lope: with a race camshaft the exhaust's level dips about twice a
+                                     // second under 1,500 rpm (with FH6's mix on only). 1 = off the throttle only
+                                     // (it leaves as the throttle opens), 2 = by the revs alone, as FH6's bank has it
+std::atomic<int> g_grain_rules{1};   // fh6::Tune::rules: 1 = the engine's cycles and blends by the rules FH3's synth has
+                                     // (the default), 0 = SynthWrapper's rules before 0.9.0
+std::atomic<int> g_shift_lift{1};    // fh6::Shaping::lift_upshift: 1 = an upshift's lift reaches the synth (the
+                                     // thirty-first build), so the engine dips for the shift as in FH6; 0 = held
+std::atomic<int> g_gear_rules{1};    // fh6::Tune::gear: 1 = FH3's gear change: the gear crack's envelope turns the set
+                                     // down while the crack plays, and the volume after a gear change runs after
+                                     // upshifts only (the default); 0 = as before 0.9.0
+std::atomic<int> g_idle_revs{1};     // fh6::Tune::idle: 1 = under a set's MinRPM its sound follows the revs down, as
+                                     // FH6 was recorded doing (the default); 0 = it stays at MinRPM
+std::atomic<int> g_free_revs{1};     // fh6::Shaping::free_rpm_tau: 1 = with the clutch in or in neutral the revs are
+                                     // followed quickly (the default); 0 = eased like in gear, as before 0.9.0
+double g_free_rev_tau = 0.03;        // ... and how quickly (FreeRevMs)
+std::atomic<int> g_rev_catch{1};     // fh6::Shaping::far_cents: 1 = in gear the rev easing quickens once the note is
+                                     // more than g_rev_catch_cents behind (the default); 0 = as before 0.9.0
+double g_rev_catch_cents = 100;      // ... (RevCatchUpCents)
+std::atomic<int> g_blend_level{1};   // fh6::Tune::blend: 1 = while the on-throttle and off-throttle sound play together
+                                     // their level is kept at what the two add up to apart (the default); 0 = left
+std::atomic<int> g_even_level{1};    // fh6::Tune::even: 1 = where an emitter's own recordings play together (two rev
+                                     // loops, the loops and the sweep) their level is kept at what they add up to
+                                     // apart (the default); 0 = left as it comes
+std::atomic<int> g_rate_trend{0};    // fh6::Drive::trend_tau: 1 = in gear the choice between loops and granular goes by
+                                     // the revs' trend, eased over the Rev smoothing time, so the driveline's shuffle
+                                     // doesn't flick it back and forth; 0 = by each block's change, as FH3's synth
+                                     // takes it (the default: the trend brings the granular in later on a real move)
+std::atomic<int> g_cinematic{0};     // fh6::Cinema: 1 = cinematic mode, every car boomy and loud as a film would mix it
+                                     // (the lows lifted, the quiet parts brought up, driven into a soft ceiling, a
+                                     // bigger tunnel, louder bangs and pops); 0 = off (the default), nothing touched
+std::atomic<int> g_changeover{0};    // fh6::Tune::accdec: 1 = FH3's acc/dec changeover by the throttle. Tried and not
+                                     // kept (ours judged the better by ear, 2026-12-05): an ini key only
 
 // 0.8.0: the knobs. Each is a float in the ini and a slider on the Mods page; the mixer reads them every block, so a
 // slider is heard at once. `key` is both the ini key and the setting's key.
 enum Knob { K_GAIN, K_ENGINE, K_EXHAUST, K_INTAKE, K_TURBO, K_BOV, K_SUPER, K_TRANS, K_SHIFTER, K_CRACK, K_LIMITER,
             K_BACKFIRE, K_BACKFIRE_MORE, K_TBODY, K_TUNNEL, K_CABIN, K_REVERSE, K_STOCK, K_PITCH, K_TURBO_PITCH,
-            K_RPM_SMOOTH, K_COUNT };
+            K_RPM_SMOOTH, K_CINEMA, K_COUNT };
 struct KnobDef {
     const char* key;
     const wchar_t* section;
@@ -316,7 +443,7 @@ const KnobDef kKnobs[K_COUNT] = {
      0.4f, 0.0f, 2.0f, 0.05f, 100.0f, 0, 0.0f, 8.0f},
     {"GearCrackGain", L"Synth", "Gear change crack", "The crack from the exhaust on a fast gear change.",
      1.0f, 0.0f, 2.0f, 0.05f, 100.0f, 0, 0.0f, 8.0f},
-    {"LimiterGain", L"Synth", "Rev limiter", "The bounce on the rev limiter.",
+    {"LimiterGain", L"Synth", "Rev limiter", "How strongly the rev limiter is heard.",
      1.0f, 0.0f, 2.0f, 0.05f, 100.0f, 0, 0.0f, 8.0f},
     {"BackfireGain", L"Synth", "Backfires", "Pops from the exhaust when you lift off.",
      1.0f, 0.0f, 2.0f, 0.05f, 100.0f, 0, 0.0f, 8.0f},
@@ -340,6 +467,9 @@ const KnobDef kKnobs[K_COUNT] = {
     {"RpmSmoothingMs", L"SynthWrapper", "Rev smoothing (ms)",
      "How quickly the sound follows the revs. Lower is sharper, higher is smoother.",
      150.0f, 50.0f, 400.0f, 10.0f, 1.0f, 0, 1.0f, 2000.0f},
+    {"CinematicAmount", L"Synth", "Cinematic strength",
+     "How far Cinematic mode goes: 100 is the full film sound, lower is milder. Does nothing with Cinematic mode off.",
+     1.0f, 0.25f, 1.5f, 0.05f, 100.0f, 0, 0.0f, 2.0f},
 };
 std::atomic<float> g_knob[K_COUNT];
 std::atomic<bool> g_knob_dirty[K_COUNT];     // changed on the Mods page and not yet in the ini
@@ -465,10 +595,37 @@ void load_settings() {
     if (!(g_trans_scale > 0.01f)) g_trans_scale = 1.0f;
     g_trans_norm = ini_float(L"Synth", L"TransmissionNormRpm", L"0", ini);
     if (!(g_trans_norm >= 0)) g_trans_norm = 0;
-    g_interior_view = static_cast<int>(ini_float(L"Synth", L"InteriorView", L"1", ini));
+    g_interior_view = static_cast<int>(ini_float(L"Synth", L"CockpitView", L"2", ini));  // 0.8: InteriorView, 1
+    g_fh6_mix.store(GetPrivateProfileIntW(L"Synth", L"Fh6Mix", 1, ini.c_str()) != 0 ? 1 : 0);
+    int lm = GetPrivateProfileIntW(L"Synth", L"LimiterMode", 0, ini.c_str());
+    g_limiter_mode.store(lm < 0 || lm > 3 ? 0 : lm);
+    g_lever_outside = GetPrivateProfileIntW(L"Synth", L"GearLeverOutside", 0, ini.c_str()) != 0;
+    g_other_mix.store(GetPrivateProfileIntW(L"Synth", L"OtherCarsMix", 1, ini.c_str()) != 0 ? 1 : 0);
+    int low_cut = (int)GetPrivateProfileIntW(L"Synth", L"LowCut", 1, ini.c_str());
+    g_low_cut.store(low_cut == 2 ? 2 : low_cut != 0 ? 1 : 0);
+    g_fh6_eq.store(GetPrivateProfileIntW(L"Synth", L"Fh6Eq", 1, ini.c_str()) != 0 ? 1 : 0);
+    g_shift_bang.store(GetPrivateProfileIntW(L"Synth", L"ShiftBang", 1, ini.c_str()) != 0 ? 1 : 0);
+    g_overrun.store(GetPrivateProfileIntW(L"Synth", L"OverrunPops", 1, ini.c_str()) != 0 ? 1 : 0);
+    int cam_lope = (int)GetPrivateProfileIntW(L"Synth", L"CamLope", 1, ini.c_str());
+    g_cam_lope.store(cam_lope == 2 ? 2 : cam_lope != 0 ? 1 : 0);
+    g_grain_rules.store(GetPrivateProfileIntW(L"Synth", L"GrainRules", 1, ini.c_str()) != 0 ? 1 : 0);
+    g_changeover.store(GetPrivateProfileIntW(L"Synth", L"ThrottleChangeover", 0, ini.c_str()) == 1 ? 1 : 0);
+    g_gear_rules.store(GetPrivateProfileIntW(L"Synth", L"GearRules", 1, ini.c_str()) == 0 ? 0 : 1);
+    g_shift_lift.store(GetPrivateProfileIntW(L"Synth", L"ShiftLift", 1, ini.c_str()) == 0 ? 0 : 1);
+    g_idle_revs.store(GetPrivateProfileIntW(L"Synth", L"IdleRevs", 1, ini.c_str()) == 0 ? 0 : 1);
+    g_blend_level.store(GetPrivateProfileIntW(L"Synth", L"ChangeoverLevel", 1, ini.c_str()) == 0 ? 0 : 1);
+    g_even_level.store(GetPrivateProfileIntW(L"Synth", L"CrossfadeLevel", 1, ini.c_str()) == 0 ? 0 : 1);
+    g_rate_trend.store(GetPrivateProfileIntW(L"Synth", L"RateTrend", 0, ini.c_str()) == 0 ? 0 : 1);
+    g_cinematic.store(GetPrivateProfileIntW(L"Synth", L"Cinematic", 0, ini.c_str()) == 0 ? 0 : 1);
+    g_free_revs.store(GetPrivateProfileIntW(L"Synth", L"FreeRevs", 1, ini.c_str()) == 0 ? 0 : 1);
+    g_free_rev_tau = ini_float(L"Synth", L"FreeRevMs", L"30", ini) / 1000.0;
+    if (g_free_rev_tau < 0.001) g_free_rev_tau = 0.001;
+    g_rev_catch.store(GetPrivateProfileIntW(L"Synth", L"RevCatchUp", 1, ini.c_str()) == 0 ? 0 : 1);
+    g_rev_catch_cents = ini_float(L"Synth", L"RevCatchUpCents", L"100", ini);
+    if (g_rev_catch_cents < 20) g_rev_catch_cents = 20;
     g_backfire_source.store(GetPrivateProfileIntW(L"Synth", L"BackfireSource", 0, ini.c_str()) != 0 ? 1 : 0);
     int tl = static_cast<int>(ini_float(L"Synth", L"TransmissionLevel", L"-1", ini));
-    g_trans_level.store(tl < -1 || tl > 3 ? -1 : tl);
+    g_trans_level.store(tl < -2 || tl > 3 ? -1 : tl);
     g_shift_volume = GetPrivateProfileIntW(L"Synth", L"ShiftVolume", 1, ini.c_str()) != 0;
     g_dsc_selector = static_cast<int>(ini_float(L"Synth", L"PositiveDisplacementSelector", L"1", ini));
     g_shaping.bov_min_boost = ini_float(L"Synth", L"BlowOffMinBoost", L"0.35", ini);
@@ -710,6 +867,8 @@ struct CarLive {
     std::atomic<float> turbo_min{1e9f}, turbo_max{-1e9f}, trans_min{1e9f}, trans_max{-1e9f}, ratio_min{1e9f},
         ratio_max{-1e9f};
     std::atomic<int> views{0};      // bit n: camera view n was seen
+    std::atomic<int> view_now{-1}, view_said{-1}, view_lines{0};  // 0.9.0: the view now, and the last one logged
+    std::atomic<int> focus_now{-1}, focus_said{-1}, focus_lines{0};  // the same for the game's Focus (OFF_FOCUS)
     std::atomic<int> turbo_src{0};  // what drives the turbo set: 1 the game's TurboRPM, 2 the spool model
     std::atomic<float> spool_now{0};
     std::atomic<int> bovs{0}, levers{0};
@@ -757,12 +916,14 @@ void reset_live(CarLive& l, bool keep_counts) {
 // 0.8.0: a set played beside the group's main one: the exhaust, the transmission, the supercharger, the turbo, the
 // cabin sets.
 constexpr int kExtras = 4;
+enum Part { P_NONE, P_EXHAUST, P_TRANS, P_TURBO, P_DSC, P_CSC };
 struct Extra {
     const fh6::Set* set = nullptr;
     int src = 0;         // what drives it: 0 the engine's revs, 1 the gearbox's output shaft, 2 the turbo's speed
     int knob = K_ENGINE; // its volume slider
     int route = 0;       // 0 every speaker, 1 the left one only, 2 the right one only
     bool cabin = false;  // heard in the cockpit view only
+    int part = P_NONE;   // 0.9.0: which of FH6's parts it is, for the mix
     double scale = 1;    // src 2: the turbo's 0..1 times this is the set's control value
     fh6::Control control;
     fh6::Ctl prev;
@@ -771,6 +932,7 @@ struct Extra {
     double fade = 0;
     bool started = false;
     std::vector<float> buf;
+    fh6::Fh6Eq eq{fh6::Fh6Eq::kExhaust};  // the exhaust's equaliser in FH6's event (P_EXHAUST only)
 };
 
 struct SynthInst {
@@ -786,6 +948,7 @@ struct SynthInst {
     std::atomic<int> gear{0};                                     // and +0x84 (the Engine group's only)
     std::atomic<float> boost{0};                                  // 0.4.0: +0x64
     std::atomic<int> view{-1};                                    // 0.8.0: +0x70
+    std::atomic<int> focus{-1};                                   // +0x74: 1 the player's car, 0 another, -1 not known
     std::atomic<CarLive*> live{nullptr};                          // 0.8.0: the car's shared values
     std::atomic<bool> orphan{false};
     // mixer thread
@@ -815,6 +978,19 @@ struct SynthInst {
     fh6::LoopTone avas;
     uint32_t rng = 0x2545F491u;
     double lever_gap = 1e9;         // seconds since the last gear lever sound
+    // 0.9.0: FH6's mix. The levels are the car's parts' as the synth was made.
+    fh6::MixFollow follow;
+    int exhaust_level = 0, turbo_level = 1, super_level = 0, trans_level = 0;
+    int cam_level = 0;              // the Engine group's own level, which is the camshaft's (the game's level record
+                                    // is filled at game+0xF77FB0: the Engine group's from the car's part 12)
+    bool bov_centrifugal = false;
+    double other = 0;               // how far the mix is FH6's for a car that isn't the player's (0 to 1, eased)
+    bool other_started = false;
+    bool own_exhaust = false;       // the exhaust is a set of its own here
+    int main_part = 0;              // the main set: 0 the engine or the intake, 1 the engine with the exhaust recorded
+                                    // into it, 2 an exhaust set (FH6's electric cars)
+    double lowest = 0;              // the lowest revs the main set was recorded at
+    std::vector<float> key;         // the main voice's key for the exhaust's compressor
     std::vector<float> buf;
     bool armed = false;  // 0.2.1: has pulled at full throttle (recording trigger)
     double full_ms = 0;
@@ -827,6 +1003,11 @@ struct SynthInst {
     std::atomic<float> tunnel{0};
     fh6::TunnelVerb tv;
     bool tv_on = false;
+    fh6::Cinema cine;  // 0.9.0: cinematic mode, on this group's finished sound
+    fh6::LowCut lc, lc_l, lc_r;  // FH6's low cut: the group's sound before cinematic mode, the cabin's two sides
+    fh6::LowCut lc_lev;          // ... and the gear lever, which joins after cinematic mode
+    fh6::Fh6Eq eq, eq_l, eq_r, eq_lev;  // FH6's master equaliser steps, where the low cut is
+    std::vector<float> lev;      // the gear lever's sound on its way through the cut
 };
 
 // Does this synth make any sound of its own? (The Exhaust group's doesn't: it only mutes the stock loops.)
@@ -874,8 +1055,7 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
     LARGE_INTEGER q0, q1;
     QueryPerformanceCounter(&q0);
 
-    const double gain = knob(K_GAIN);
-    const int n       = static_cast<int>(length);
+    const int n = static_cast<int>(length);
     fh6::GameIn gin{s->target_rpm.load(rx), s->target_thr.load(rx), s->clutch.load(rx), s->pos_torque.load(rx),
                    s->neg_torque.load(rx), s->gear.load(rx), s->boost.load(rx)};
     gin.view   = s->view.load(rx);
@@ -891,7 +1071,15 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
     }
     double dt = static_cast<double>(length) / fh6::kRate;
     s->shaping.rpm_tau         = knob(K_RPM_SMOOTH) / 1000.0;
+    s->shaping.free_rpm_tau    = g_free_revs.load(rx) ? g_free_rev_tau : 0;
+    s->shaping.far_cents       = g_rev_catch.load(rx) ? g_rev_catch_cents : 0;
     s->shaping.backfire_source = g_backfire_source.load(rx);
+    // the rev limiter from the engine's own sound: the Rev limiter slider is how far each fuel cut shuts the throttle
+    const int lmode        = g_limiter_mode.load(rx);
+    s->shaping.cut_through = lmode == 0;
+    s->shaping.thr_direct  = g_changeover.load(rx) == 1;
+    s->shaping.lift_upshift = g_shift_lift.load(rx) != 0;
+    s->shaping.cut_depth   = knob(K_LIMITER);
     double rpm = 0, thr = 0;
     fh6::Events ev;
     s->shaper.step(gin, dt, s->shaping, (s->set ? s->set->get("LimiterBlendDuration", 200) : 200.0) / 1000.0, rpm, thr,
@@ -920,26 +1108,101 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
     if (!l || !(l->trans_max.load(rx) - l->trans_min.load(rx) > 1.0f)) d.ntrans = 1;
     // the game's TurboRPM counts once it has been seen to move (most FH2 cars' banks don't use it)
     if (l && gin.turbo >= 0 && l->turbo_max.load(rx) - l->turbo_min.load(rx) > 0.02f) d.game_turbo = gin.turbo;
-    d.shift_ms    = s->shaper.since_shift_done_ms();
+    d.shift_ms    = g_gear_rules.load(rx) == 1 ? s->shaper.since_upshift_ms() : s->shaper.since_shift_done_ms();
     d.pitch       = knob(K_PITCH);
     d.turbo_pitch = knob(K_TURBO_PITCH);
     d.shift_volume = g_shift_volume;
+    d.accdec_tau   = ev.accdec_tau;
+    d.trend_tau    = g_rate_trend.load(rx) && ev.in_gear ? s->shaping.rpm_tau : 0;
+
+    // 0.9.0: FH6's own mix: each part's level as FH6's car event sets it (fh6::Mix), every block. The view is FH6's:
+    // the cockpit is 2, the other close one (bonnet, bumper) 1, and the rest count as the chase cameras (the game
+    // itself plays its view 3 as view 0). Off: every gain is 1, which is 0.8's mix.
+    // Twenty-third build: a car that isn't the player's (the game's Focus is 0 for it) gets the levels FH6's event
+    // for such a car gives each part (OtherCarsMix), eased over a fifth of a second where a car changes hands. It
+    // has no cockpit. Where the game's FH2 event places it and how loud it is for its distance stay the game's.
+    const bool other_car = g_fh6_mix.load(rx) && g_other_mix.load(rx) && s->focus.load(rx) == 0;
+    {
+        const double want = other_car ? 1.0 : 0.0, step = dt / 0.2;
+        if (!s->other_started) s->other = want, s->other_started = true;
+        else s->other += want > s->other ? std::fmin(step, want - s->other) : -std::fmin(step, s->other - want);
+    }
+    const bool cockpit = !other_car && (g_interior_view < 0 || gin.view == g_interior_view);
+    fh6::Mix mx;
+    if (g_fh6_mix.load(rx)) {
+        s->follow.step(rpm, gin.neg_torque, ev.cut || ev.limiter > 0, s->redline, s->lowest, dt);
+        fh6::MixIn mi;
+        mi.view = g_interior_view < 0 ? fh6::mix::view03(gin.view) : cockpit ? 2 : gin.view == 1 || gin.view == 2 ? 1 : 3;
+        mi.rpm           = rpm;
+        mi.thr           = thr;
+        mi.boost         = d.boost;
+        mi.nrpm          = d.nrpm;
+        mi.idle_nrpm     = s->follow.idle_nrpm(rpm, s->redline);
+        mi.neg_torque    = s->follow.neg;
+        mi.exhaust_level = s->exhaust_level;
+        mi.turbo_level   = s->turbo_level;
+        mi.super_level   = s->super_level;
+        mi.trans_level   = s->trans_level;
+        mi.shift_thr     = ev.thr_recent;
+        mi.overrun_turbo = l ? l->turbo_level.load(rx) : 0;
+        int cam_lope     = g_cam_lope.load(rx);
+        mi.cam_level     = cam_lope ? s->cam_level : 0;
+        mi.lope_rule     = cam_lope == 2 ? 2 : 1;
+        mx               = fh6::Mix::of(mi);
+        if (s->other > 0) {
+            mi.other = true;
+            if (s->other >= 1) mx = fh6::Mix::of(mi);
+            else mx.toward(fh6::Mix::of(mi), s->other);
+        }
+    }
+    // 0.9.0: cinematic mode. Its strength follows the switch's fade, so nothing jumps when it is switched
+    const bool cinematic = g_cinematic.load(rx) != 0;
+    const double cine    = knob(K_CINEMA) * s->cine.mix();
+    if (cine > 0) mx.cinema(cine);
+    const double gain = knob(K_GAIN) * mx.master;
+    // FH6's compressor on the exhaust: the limiter's sounds and the backfires push it down (the Rev limiter slider
+    // is also how far); where the exhaust is recorded into the Engine set, that set, less far
+    // (FH6's event for a car that isn't the player's has no compressor)
+    const double duck = (lmode == 1 ? 0.0 : std::fmin(static_cast<double>(knob(K_LIMITER)), 2.0)) * (1 - s->other);
 
     if (s->buf.size() < length) s->buf.resize(length);  // reserved at 16384 when made, so this never allocates
+    if (s->lev.size() < length) s->lev.resize(length);  // the same
     fh6::Ctl cur;
     if (s->set) {
+        s->voice.tune.rules = g_grain_rules.load(rx);
+        s->voice.tune.accdec = g_changeover.load(rx);
+        s->voice.tune.gear = g_gear_rules.load(rx);
+        s->voice.tune.idle = g_idle_revs.load(rx);
+        s->voice.tune.blend = g_blend_level.load(rx);
+        s->voice.tune.even = g_even_level.load(rx);
         cur = drive_set(*s->set, s->src, s->scale, s->control, s->spool, s->voice.tune, d);
         if (!s->started) {
             s->prev    = cur;
             s->started = true;
         }
-        s->voice.gain          = gain * knob(s->main_knob);
+        s->voice.gain          = gain * knob(s->main_knob) *
+                                 (s->main_part == 1 ? mx.merged : s->main_part == 2 ? mx.exhaust : mx.engine);
         s->voice.shot_gain     = gain;  // the one-shots have their own sliders, so they don't follow the group's
         s->voice.crack_gain    = knob(K_CRACK);
         s->voice.limiter_gain  = knob(K_LIMITER);
-        s->voice.backfire_gain = knob(K_BACKFIRE);
+        s->voice.backfire_gain = knob(K_BACKFIRE) * mx.backfire;
+        s->voice.limiter_heard = lmode == 1 || lmode == 3 ? 1.0 : 0.0;
+        s->voice.key_out       = s->own_exhaust && duck > 0 ? s->key.data() : nullptr;
+        s->voice.duck_depth    = s->own_exhaust || s->channel != 0 ? 0.0 : s->main_part == 1 ? 0.4 * duck : s->main_part == 2 ? duck : 0.0;
         s->voice.tbody_gain    = knob(K_TBODY);
         s->voice.backfire_more = knob(K_BACKFIRE_MORE);
+        // FH6's upshift and overrun: with FH6's mix only, and by the two switches; they follow the Backfire slider
+        s->voice.crack_mix      = mx.crack;
+        s->voice.bang_gain      = g_shift_bang.load(rx) ? knob(K_BACKFIRE) * mx.bang : 0.0;
+        s->voice.bang_pitch     = mx.bang_pitch;
+        s->voice.overrun_gain   = g_overrun.load(rx) ? knob(K_BACKFIRE) * mx.overrun : 0.0;
+        s->voice.overrun_pitch  = mx.overrun_pitch;
+        s->voice.overrun_bright = mx.overrun_bright;
+        s->voice.overrun_chance = mx.overrun_chance;
+        // FH6's cam lope is on the Exhaust set's track: an exhaust set played as the engine has it. An engine with
+        // the exhaust recorded into it has none, as in FH6, where such a car plays no Exhaust set
+        s->voice.lope = fh6::mix::Lope{};
+        if (s->channel == 0 && s->main_part == 2) s->voice.lope = mx.lope;
         s->voice.on_block(ev, rpm);
         s->voice.render(s->buf.data(), n, s->prev, cur);
         s->prev = cur;
@@ -954,13 +1217,19 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
     s->last_ev = ev;
 
     // the extras. The cabin sets play in the cockpit view only (faded over 150 ms) and on one side each.
-    bool cockpit = g_interior_view < 0 || gin.view == g_interior_view;
     if (s->routed) {
         std::memset(s->bufL.data(), 0, length * sizeof(float));
         std::memset(s->bufR.data(), 0, length * sizeof(float));
     }
     for (int i = 0; i < s->n_extra; ++i) {
         Extra& x  = s->extra[i];
+        x.voice.tune.rules = g_grain_rules.load(rx);
+        x.voice.tune.accdec = g_changeover.load(rx);
+        x.voice.tune.gear = g_gear_rules.load(rx);
+        x.voice.tune.idle = g_idle_revs.load(rx);
+        x.voice.tune.blend = g_blend_level.load(rx);
+        x.voice.tune.even = g_even_level.load(rx);
+        x.voice.duck_len = s->voice.duck_len;
         fh6::Ctl c = drive_set(*x.set, x.src, x.scale, x.control, x.spool, x.voice.tune, d);
         double target = !x.cabin || cockpit ? 1.0 : 0.0;
         if (!x.started) x.fade = target;
@@ -971,10 +1240,22 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
             x.prev    = c;
             x.started = true;
         }
-        x.voice.gain = gain * knob(x.knob);
+        x.voice.gain = gain * knob(x.knob) *
+                       (x.part == P_EXHAUST ? mx.exhaust : x.part == P_TRANS ? mx.trans : x.part == P_TURBO ? mx.turbo
+                        : x.part == P_DSC ? mx.dsc : x.part == P_CSC ? mx.csc : 1.0);
+        if (x.part == P_EXHAUST) {  // FH6's compressor is on the exhaust
+            x.voice.duck_key   = s->set && duck > 0 ? s->key.data() : nullptr;
+            x.voice.duck_depth = x.voice.duck_key ? duck : 0.0;
+            x.voice.lope       = mx.lope;  // and so is its cam lope
+        }
         x.voice.on_block(ev, rpm);
         if (!(x.cabin && x.fade <= 0 && x.prev.vol <= 0)) {
             x.voice.render(x.buf.data(), n, x.prev, c);
+            // FH6's equaliser on the exhaust (after its compressor, as there): the player's car's event has it, the
+            // one for other cars hasn't. FH6's backfires, pops and bangs share it there; here they are the engine
+            // voice's and go without (a 1.5 dB shelf on a pop)
+            if (x.part == P_EXHAUST)
+                x.eq.process(x.buf.data(), n, g_fh6_eq.load(rx) && g_fh6_mix.load(rx) && !other_car);
             float* dst = x.route == 1 ? s->bufL.data() : x.route == 2 ? s->bufR.data() : s->buf.data();
             for (int f = 0; f < n; ++f) dst[f] += x.buf[f];
         }
@@ -996,31 +1277,66 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
             s->bov.play(&shots[(s->rng >> 16) % shots.size()], ev.bov);
             if (l) l->bovs.fetch_add(1, rx);
         }
-        s->bov.add(s->buf.data(), n, gain * knob(K_BOV));
+        s->bov.add(s->buf.data(), n, gain * knob(K_BOV) * (s->bov_centrifugal ? mx.cbov : mx.bov));
     }
     const bool engine = s->channel == 0 && s->car;
     if (engine && !s->car->avas.empty())
         s->avas.add(s->buf.data(), n, s->car->avas[0], ev.reverse, gain * knob(K_REVERSE));
 
+    // cinematic mode: a bigger tunnel with a little of it everywhere, then the group's sound and its echo made boomy
+    // and loud together. Off, neither changes anything.
     if (s->tv_on) {
-        s->tv.set_gain(knob(K_TUNNEL));
-        s->tv.process(s->buf.data(), n, s->tunnel.load(rx));
+        const fh6::CinemaTunnel ct = fh6::CinemaTunnel::of(knob(K_CINEMA) * s->cine.mix());
+        s->tv.shape(g_tunnel.decay_s * ct.decay, g_tunnel.bass_db);
+        s->tv.set_gain(knob(K_TUNNEL) * ct.gain);
+        s->tv.process(s->buf.data(), n, std::fmax(static_cast<double>(s->tunnel.load(rx)), ct.floor));
     }
+
+    // FH6's low cut, as FH6's master has it. What leaves the game is then as FH6 has it: the firing rate of an
+    // idling four-cylinder (26 Hz) 29 dB down, 53 Hz 3 dB, nothing from 80 Hz up. Mode 1 gets there through the
+    // 80 Hz high-pass FH2's own mixer has on a car's engine group (so here it is 18.5 dB down at 26 Hz and 2 to 3 dB
+    // up from 50 to 110 Hz); mode 2 is FH6's cut alone. The FH2 sound kept underneath (the dry mix) is not touched.
+    // It comes before cinematic mode, not after: a filter turns a waveform's peaks about, and after cinematic mode's
+    // ceiling it let them out up to 5 dB over it (twenty-fourth build, a 787B in a tunnel: 1.41 against 0.8). The
+    // gear lever and the cabin's two sides, which join after that, get the cut on their own.
+    // FH6's master equaliser steps go with it (twenty-sixth build: 120 Hz -1.5 dB, two 8 kHz shelves of +1 dB; Fh6Eq).
+    const int cut = g_low_cut.load(rx);
+    const bool eq = g_fh6_eq.load(rx) != 0;
+    s->lc.process(s->buf.data(), n, cut);
+    s->eq.process(s->buf.data(), n, eq);
+    if (s->routed) {
+        s->lc_l.process(s->bufL.data(), n, cut);
+        s->lc_r.process(s->bufR.data(), n, cut);
+        s->eq_l.process(s->bufL.data(), n, eq);
+        s->eq_r.process(s->bufR.data(), n, eq);
+    }
+
+    s->cine.process(s->buf.data(), n, cinematic, knob(K_CINEMA), knob(K_GAIN));
 
     // the gear lever, after the reverb (it's inside the car, or right at it): FH6's inside bank in the cockpit view,
     // its outside one in the others. A second change within 150 ms (through neutral) doesn't play another.
     if (engine && (!s->car->gears_in.empty() || !s->car->gears_out.empty())) {
         s->lever_gap += dt;
-        if (ev.gear_change && s->lever_gap >= 0.15) {
-            bool inside      = gin.view == (g_interior_view < 0 ? 1 : g_interior_view);
-            const auto& bank = (inside && !s->car->gears_in.empty()) || s->car->gears_out.empty() ? s->car->gears_in
-                                                                                                   : s->car->gears_out;
+        // 0.9.0: FH6 plays the lever in the cockpit only (GearLeverOutside=1: in every view, as 0.8 did); there its
+        // outside sound is far down under the inside one
+        bool inside = !other_car && gin.view == (g_interior_view < 0 ? 2 : g_interior_view);
+        // ... and on a car that isn't the player's, its outside sound at the level FH6's event for such a car has
+        const bool others = other_car && !s->car->gears_out.empty();
+        if (ev.gear_change && s->lever_gap >= 0.15 && (inside || g_lever_outside || others)) {
+            bool in_bank     = (inside && !s->car->gears_in.empty()) || s->car->gears_out.empty();
+            const auto& bank = in_bank ? s->car->gears_in : s->car->gears_out;
             s->rng = s->rng * 1664525u + 1013904223u;
-            s->shifter.play(&bank[(s->rng >> 16) % bank.size()], 1.0);
+            s->shifter.play(&bank[(s->rng >> 16) % bank.size()],
+                            in_bank || (g_lever_outside && !other_car) ? 1.0 : mx.lever_out);
             s->lever_gap = 0;
             if (l) l->levers.fetch_add(1, rx);
         }
-        s->shifter.add(s->buf.data(), n, gain * knob(K_SHIFTER));
+        // through the low cut on its own (see above), then into the group's sound
+        std::memset(s->lev.data(), 0, n * sizeof(float));
+        s->shifter.add(s->lev.data(), n, gain * knob(K_SHIFTER));
+        s->lc_lev.process(s->lev.data(), n, cut);
+        s->eq_lev.process(s->lev.data(), n, eq);
+        for (int j = 0; j < n; j++) s->buf[j] += s->lev[j];
     }
 
     const float* m  = s->buf.data();
@@ -1095,6 +1411,8 @@ struct Group {
     void* tunnel_send; // 0.6.0: its event's Send DSP to the tunnel bus, found once attached
     ULONGLONG tunnel_next;
     int tunnel_scans;
+    bool tunnel_in;    // 0.9.0: the send's level was last seen over a half (for the log's "in a tunnel" lines)
+    int tunnel_logs;   // ... and how many of those lines this event has had
     CarLive* live;     // 0.8.0: its car's shared values
     uint8_t last_bf, last_missed;  // the game's Backfire and MissedShift flags at the last update
 };
@@ -1192,6 +1510,8 @@ void path_builder_at(FH2Context* ctx, void*) {
             g->tunnel_send  = nullptr;
             g->tunnel_next  = 0;
             g->tunnel_scans = 0;
+            g->tunnel_in    = false;
+            g->tunnel_logs  = 0;
             g->cg       = nullptr;
             g->dsp      = nullptr;
             g->state.store(g->channel >= 0 ? kNeedGroup : kFailed);
@@ -1209,15 +1529,136 @@ void path_builder_at(FH2Context* ctx, void*) {
 struct LevelRec {
     uintptr_t obj;
     int32_t v[10];  // +0x5C to +0x80
+    int32_t gear;   // 0.9.0: the gearbox's own level as the car has it (-99 = not known)
+    int32_t how;    // found by: 2 the car's audio object's copy of the record, 3 what the record says, 0 not found
+                    // (1, the car itself, is gearbox_level's own)
 };
 LevelRec g_level_recs[256];
 unsigned g_level_next = 0;
 
+// 0.9.0, twenty-second build: the cars that drive their audio, and when each last did. A car is noted every frame
+// (car_audio_at) and where its level record is filled, so one that was there before the hooks went in is known from
+// its next frame. Nothing is ever taken out: the car seen longest ago gives its place up, and a car that is gone
+// leads to no group that is still asked about (car_of_group takes the newest that does).
+struct CarSeen {
+    std::atomic<uintptr_t> car{0};
+    std::atomic<uint64_t> tick{0};
+};
+CarSeen g_cars_seen[128];
+
+bool plausible(uintptr_t p) { return p >= 0x10000 && p < 0x7FFFFFFF0000ull && (p & 7) == 0; }
+
+void note_car(uintptr_t car) {
+    if (!plausible(car)) return;
+    const uint64_t now = GetTickCount64();
+    for (auto& c : g_cars_seen)
+        if (c.car.load(std::memory_order_relaxed) == car) {
+            c.tick.store(now, std::memory_order_relaxed);
+            return;
+        }
+    // new: a free place, else the one seen longest ago. Two threads taking the same place at once lose one car till
+    // its next frame, no more.
+    CarSeen* slot = &g_cars_seen[0];
+    for (auto& c : g_cars_seen)
+        if (c.tick.load(std::memory_order_relaxed) < slot->tick.load(std::memory_order_relaxed)) slot = &c;
+    slot->car.store(car, std::memory_order_relaxed);
+    slot->tick.store(now, std::memory_order_relaxed);
+}
+
+void car_audio_at(FH2Context* ctx, void*) { note_car(ctx->rcx); }
+
+// The audio object of a car (the one its groups belong to: through the go-between the car keeps), or 0
+uintptr_t audio_of_car(uintptr_t car) {
+    uintptr_t between = 0, audio = 0;
+    if (!peek(car + OFF_CAR_AUDIO, between) || !plausible(between)) return 0;
+    if (!peek(between + OFF_PROXY_TARGET, audio) || !plausible(audio)) return 0;
+    return audio;
+}
+
+// The car a group belongs to: the one, of those seen, whose audio object keeps this group (the newest seen of them,
+// should the memory of a car that is gone still say so), or 0. cars: how many are known, for the log
+uintptr_t car_of_group(uintptr_t obj, int& cars) {
+    uintptr_t best     = 0;
+    uint64_t best_tick = 0;
+    cars               = 0;
+    for (auto& c : g_cars_seen) {
+        const uintptr_t car = c.car.load();
+        const uint64_t tick = c.tick.load();
+        if (!car) continue;
+        ++cars;
+        if (tick < best_tick) continue;
+        const uintptr_t audio = audio_of_car(car);
+        if (!audio) continue;
+        for (int i = 0; i < 3; ++i) {
+            uintptr_t grp = 0;
+            if (peek(audio + OFF_AUDIO_GROUPS + 0x10 * i, grp) && grp == obj) {
+                best      = car;
+                best_tick = tick;
+                break;
+            }
+        }
+    }
+    return best;
+}
+
+// 0.9.0: the gearbox's level of each car whose record was filled, by the car's audio object and by what the record
+// says: what's left to go by should a car not lead to its group
+struct GearRec {
+    uintptr_t record, audio;
+    int32_t level;
+    uint32_t seq;
+    int32_t v[10];  // the record's +0x5C to +0x80 as filled
+    char name[48];  // and its sound name (+0x8)
+};
+GearRec g_gear_recs[64];
+uint32_t g_gear_seq = 0;
+
+void level_fill_at(FH2Context* ctx, void*) {
+    GearRec r{};
+    r.record = ctx->rbp;
+    if (!r.record || !read(ctx->r13 + OFF_CAR_GEARBOX, r.level)) return;
+    note_car(ctx->r13);
+    r.audio = audio_of_car(ctx->r13);  // (till the twenty-first build the go-between: never a group's)
+    for (int i = 0; i < 10; ++i)
+        if (!read(r.record + 0x5C + 4 * i, r.v[i])) r.v[i] = -99;
+    read_std_string(r.record + 0x8, r.name, sizeof r.name);
+    EnterCriticalSection(&g_groups_lock);
+    r.seq = ++g_gear_seq;
+    GearRec* slot = &g_gear_recs[0];
+    for (auto& o : g_gear_recs) {
+        if (o.record == r.record || (r.audio && o.audio == r.audio)) {
+            slot = &o;  // the same record or the same car again: its newer level
+            break;
+        }
+        if (o.seq < slot->seq) slot = &o;  // else the oldest
+    }
+    *slot = r;
+    LeaveCriticalSection(&g_groups_lock);
+}
+
 void level_copy_at(FH2Context* ctx, void*) {
-    LevelRec r{ctx->rdi, {}};
+    LevelRec r{ctx->rdi, {}, -99, 0};
     for (int i = 0; i < 10; ++i)
         if (!read(ctx->rsi + 0x5C + 4 * i, r.v[i])) r.v[i] = -99;
+    char name[48] = "";
+    read_std_string(ctx->rsi + 0x8, name, sizeof name);
     EnterCriticalSection(&g_groups_lock);
+    // the newest car this record is: the one whose audio object's copy it is, else by what it says (the record a
+    // group is given is never the one that was filled: the audio object hands out its own copy)
+    uint32_t newest = 0;
+    for (auto& o : g_gear_recs)
+        if (o.seq > newest && o.audio && o.audio + OFF_AUDIO_RECORD == ctx->rsi) {
+            newest = o.seq;
+            r.gear = o.level;
+            r.how  = 2;
+        }
+    if (!r.how && name[0])
+        for (auto& o : g_gear_recs)
+            if (o.seq > newest && std::strcmp(o.name, name) == 0 && std::memcmp(o.v, r.v, sizeof r.v) == 0) {
+                newest = o.seq;
+                r.gear = o.level;
+                r.how  = 3;
+            }
     LevelRec* slot = nullptr;
     for (auto& o : g_level_recs)
         if (o.obj == r.obj) slot = &o;
@@ -1236,6 +1677,31 @@ bool level_record(uintptr_t obj, int32_t (&v)[10]) {
         }
     LeaveCriticalSection(&g_groups_lock);
     return found;
+}
+
+// 0.9.0: the gearbox's own level for the car of this group (0 to 3; FH2's fifth level, a race gearbox with more
+// gears, counts as race), or -1 when it wasn't found; how: 1 read from the group's car now, else as LevelRec has it;
+// cars: how many cars are known, for the log
+int gearbox_level(uintptr_t obj, int& how, int& cars) {
+    int lv = -99;
+    how    = 0;
+    if (uintptr_t car = car_of_group(obj, cars)) {
+        int32_t v = -99;
+        if (peek(car + OFF_CAR_GEARBOX, v) && v >= 0 && v <= 4) {
+            lv  = v;
+            how = 1;
+        }
+    }
+    if (!how) {
+        EnterCriticalSection(&g_groups_lock);
+        for (auto& o : g_level_recs)
+            if (o.obj == obj) {
+                lv  = o.gear;
+                how = o.how;
+            }
+        LeaveCriticalSection(&g_groups_lock);
+    }
+    return lv < 0 || lv > 4 ? -1 : lv > 3 ? 3 : lv;
 }
 
 // 0.8.1: a renamed pack car's settings file is looked up under the pack's own sound name (RVA_SETTINGS_NAME)
@@ -1313,6 +1779,9 @@ void feed(Group* g, uintptr_t obj) {
     int view = -1;
     if (!read(obj + OFF_VIEW, view) || view < 0 || view > 15) view = -1;
     s->view.store(view, rx);
+    int focus = -1;
+    if (g_focus_known && (!read(obj + OFF_FOCUS, focus) || (focus != 0 && focus != 1))) focus = -1;
+    s->focus.store(focus, rx);
 
     CarLive* l = g->live;
     auto lo = [](std::atomic<float>& a, float v) {
@@ -1344,6 +1813,8 @@ void feed(Group* g, uintptr_t obj) {
             lo(l->ratio_min, ratio);
             hi(l->ratio_max, ratio);
             if (view >= 0) l->views.fetch_or(1 << view, rx);
+            l->view_now.store(view, rx);
+            l->focus_now.store(focus, rx);
             l->have_gear.store(true, rx);
         }
     } else if (g->channel == 1) {
@@ -1440,6 +1911,11 @@ void on_update(uintptr_t obj) {
 
 // 0.6.0: the group's tunnel send level, every 100 ms. The Send DSP is found once (after attaching): the one whose
 // return Id (parameter 0) is the tunnel bus's; its level is parameter 1. Called from the group's own update.
+// 0.9.0: FMOD numbers its returns as they are made, so the tunnel's is 19 only where the game's buses were made in
+// the usual order (an install was seen where no event had a send to 19). An engine event has three sends, to
+// returns that follow each other (18, 19 and 20 as shipped), and the tunnel's is the middle one: where 19 isn't
+// there but three such sends are, the middle one is taken, and the log says so. What was looked through is logged
+// when nothing is found, and the first few times a car goes into and out of a tunnel.
 void poll_tunnel(Group* g) {
     ULONGLONG now = GetTickCount64();
     if (now < g->tunnel_next || !g->cg) return;
@@ -1449,28 +1925,64 @@ void poll_tunnel(Group* g) {
         ++g->tunnel_scans;
         int n = 0;
         at<NumDspsFn>(RVA_CC_GETNUMDSPS)(g->cg, &n);
+        void* sends[8] = {};
+        int ids[8] = {}, where[8] = {}, ns = 0, found = -1;
+        char list[400] = {};
+        size_t used = 0;
         for (int i = 0; i < n && i < 32; ++i) {
             void* dsp = nullptr;
             char name[33] = {};
             unsigned ver = 0;
             int a = 0, b = 0, c = 0;
             if (at<CcGetDspFn>(RVA_CC_GETDSP)(g->cg, i, &dsp) || !dsp) continue;
-            if (at<DspInfoFn>(RVA_DSP_GETINFO)(dsp, name, &ver, &a, &b, &c) || std::strncmp(name, "FMOD Send", 9) != 0) continue;
-            float ret = -1;
-            if (at<GetFloatFn>(RVA_DSP_GETFLOAT)(dsp, 0, &ret, nullptr, 0) == 0 && static_cast<int>(ret + 0.5f) == g_tunnel_return) {
-                g->tunnel_send = dsp;
-                logf("%s %s: its event's tunnel send (return %d) is DSP %d of %d", g->name, g->channel_name, g_tunnel_return, i, n);
-                break;
+            if (at<DspInfoFn>(RVA_DSP_GETINFO)(dsp, name, &ver, &a, &b, &c)) continue;
+            name[32] = 0;
+            float ret = -1, lvl = 0;
+            bool send = std::strncmp(name, "FMOD Send", 9) == 0 && at<GetFloatFn>(RVA_DSP_GETFLOAT)(dsp, 0, &ret, nullptr, 0) == 0;
+            if (send && at<GetFloatFn>(RVA_DSP_GETFLOAT)(dsp, 1, &lvl, nullptr, 0) != 0) lvl = 0;
+            if (used < sizeof list - 1) {
+                int w = send ? std::snprintf(list + used, sizeof list - used, "%s%d %s to return %d at level %.2f", used ? ", " : "", i,
+                                             name, static_cast<int>(ret + 0.5f), lvl)
+                             : std::snprintf(list + used, sizeof list - used, "%s%d %s", used ? ", " : "", i, name);
+                if (w > 0) used = std::min(sizeof list - 1, used + static_cast<size_t>(w));
             }
+            if (!send || ns >= 8) continue;
+            sends[ns]  = dsp;
+            ids[ns]    = static_cast<int>(ret + 0.5f);
+            where[ns]  = i;
+            if (ids[ns] == g_tunnel_return && found < 0) found = ns;
+            ++ns;
         }
+        if (found >= 0) {
+            logf("%s %s: its event's tunnel send (return %d) is DSP %d of %d", g->name, g->channel_name, g_tunnel_return, where[found], n);
+        } else if (ns == 3) {  // the middle of three returns that follow each other
+            int lo = std::min(ids[0], std::min(ids[1], ids[2])), hi = std::max(ids[0], std::max(ids[1], ids[2]));
+            for (int k = 0; k < 3 && hi - lo == 2; ++k)
+                if (ids[k] == lo + 1) found = k;
+            if (found >= 0)
+                logf("%s %s: no send to return %d in its event, but three sends to returns %d, %d and %d: the middle one "
+                     "(%d, DSP %d of %d) is taken for the tunnel's (TunnelSendReturnId sets another). Its event: %s",
+                     g->name, g->channel_name, g_tunnel_return, lo, lo + 1, hi, lo + 1, where[found], n, list);
+        }
+        if (found >= 0) g->tunnel_send = sends[found];
         if (!g->tunnel_send && g->tunnel_scans == 5)
-            logf("%s %s: no send to return %d in its event, so no tunnel reverb for it", g->name, g->channel_name, g_tunnel_return);
+            logf("%s %s: no send to return %d in its event, so no tunnel reverb for it. Its event has %d DSP(s): %s",
+                 g->name, g->channel_name, g_tunnel_return, n, list[0] ? list : "none that could be read");
         g->tunnel_next = now + (g->tunnel_send ? 100 : 2000);
         if (!g->tunnel_send) return;
     }
     float lvl = 0;
     if (at<GetFloatFn>(RVA_DSP_GETFLOAT)(g->tunnel_send, 1, &lvl, nullptr, 0) != 0 || lvl != lvl) lvl = 0;
-    g->inst->tunnel.store(lvl < 0 ? 0.0f : lvl > 1 ? 1.0f : lvl, std::memory_order_relaxed);
+    lvl = lvl < 0 ? 0.0f : lvl > 1 ? 1.0f : lvl;
+    g->inst->tunnel.store(lvl, std::memory_order_relaxed);
+    bool in = g->tunnel_in ? lvl > 0.3f : lvl > 0.6f;
+    if (in != g->tunnel_in) {
+        g->tunnel_in = in;
+        if (g->channel == 0 && g->tunnel_logs < 12) {
+            ++g->tunnel_logs;
+            logf("%s: %s (its tunnel send is at %.2f)", g->name, in ? "in a tunnel" : "out of the tunnel", lvl);
+        }
+    }
 }
 
 void update_detour(void* self) {
@@ -1711,7 +2223,30 @@ std::string extras_text(const SynthInst* s) {
 // doubles. At most 300 lines a car.
 void report_live(const Group& g) {
     CarLive* l = g.live;
-    if (!l || l->lines.load() >= 300) return;
+    if (!l) return;
+    // 0.9.0: the camera, each time it changes (40 lines a car at most): which number is the cockpit is what the
+    // cabin sounds, the gear lever and FH6's mix go by
+    int vn = l->view_now.load();
+    if (vn >= 0 && vn != l->view_said.load() && l->view_lines.load() < 40) {
+        l->view_said.store(vn);
+        l->view_lines.fetch_add(1);
+        logf("%s: camera view %d%s", g.name, vn,
+             g_interior_view < 0 ? "" : vn == g_interior_view ? " (taken as the cockpit: CockpitView)" : " (not the cockpit)");
+    }
+    // ... and whose car it is, each time that changes (20 lines a car at most)
+    int fn = l->focus_now.load();
+    if (fn >= 0 && fn != l->focus_said.load() && l->focus_lines.load() < 20) {
+        l->focus_said.store(fn);
+        l->focus_lines.fetch_add(1);
+        if (fn)
+            logf("%s: the player's car (the game's Focus is 1)", g.name);
+        else
+            logf("%s: not the player's car (the game's Focus is 0)%s", g.name,
+                 !g_fh6_mix.load()     ? ""
+                 : g_other_mix.load() ? ": its parts play at the levels FH6 gives such a car (OtherCarsMix)"
+                                      : ": mixed like the player's car, since OtherCarsMix is off");
+    }
+    if (l->lines.load() >= 300) return;
     auto bucket = [](int n) {
         int b = 0;
         for (; n > 0; n >>= 1) ++b;
@@ -1780,7 +2315,7 @@ void report() {
 }
 
 // 0.8.0: one more set in a group's synth (nothing when the car has none, or the synth is full).
-void add_extra(SynthInst* s, const fh6::Set* set, int knob_id, int route, bool cabin) {
+void add_extra(SynthInst* s, const fh6::Set* set, int knob_id, int route, bool cabin, int part = P_NONE) {
     if (!set || s->n_extra == kExtras) return;
     Extra& x = s->extra[s->n_extra++];
     x.set    = set;
@@ -1789,6 +2324,7 @@ void add_extra(SynthInst* s, const fh6::Set* set, int knob_id, int route, bool c
     x.knob   = knob_id;
     x.route  = route;
     x.cabin  = cabin;
+    x.part   = part;
     x.voice.tune = g_tune;
     x.voice.gain = static_cast<double>(knob(K_GAIN)) * knob(knob_id);
     x.voice.bind(set, s->redline);
@@ -1865,9 +2401,43 @@ void make_dsp(Group* g) {
         // (0.5.2: the Exhaust group's event isn't heard), the transmission and the two cabin sets.
         s->set       = car->pick(g->channel_name, level, sibling);
         s->main_knob = K_ENGINE;
-        add_extra(s, car->pick("Exhaust", sibling("Exhaust"), sibling), K_EXHAUST, 0, false);
-        int tlv = g_trans_level.load();
-        add_extra(s, car->pick("Transmission", tlv >= 0 ? tlv : level, sibling), K_TRANS, 0, false);
+        s->exhaust_level = sibling("Exhaust");
+        s->cam_level     = level;
+        if (level == 3 && g_cam_lope.load() && g_fh6_mix.load())
+            logf("%s: a race camshaft (the Engine group's level 3): FH6's cam lope plays under 1,500 rpm, on a car "
+                 "with an exhaust sound of its own",
+                 g->name);
+        const fh6::Set* exh = car->pick("Exhaust", s->exhaust_level, sibling);
+        add_extra(s, exh, K_EXHAUST, 0, false, P_EXHAUST);
+        s->own_exhaust = exh != nullptr;
+        // 0.9.0, for FH6's mix: what the main set is, by its folder (the converter names an engine with the exhaust
+        // recorded into it <engine>__<exhaust>; FH6's electric cars play an _Exh set as their engine)
+        if (s->set) {
+            const std::string& f = s->set->folder;
+            s->main_part = f.find("__") != std::string::npos ? 1 : f.size() > 4 && f.compare(f.size() - 4, 4, "_Exh") == 0 ? 2 : 0;
+        }
+        // 0.9.0: the gearbox's whine and FH6's mix go by the gearbox's own upgrade (till now the engine's, which is
+        // the camshaft's); where it can't be found, or with TransmissionLevel=-2, by the engine's as before
+        int tlv = g_trans_level.load(), how = 0, cars = 0;
+        int own = gearbox_level(obj, how, cars);
+        s->trans_level = tlv >= 0 ? tlv : tlv == -1 && own >= 0 ? own : level;
+        if (g_gear_hooked || g_car_hooked) {
+            if (own >= 0)
+                logf("%s: the gearbox's upgrade level is %d (the engine's is %d; %s)%s", g->name, own, level,
+                     how == 1   ? "read from the car this sound belongs to"
+                     : how == 2 ? "kept from when the car's level record was filled, by its audio object"
+                                : "kept from when a level record that says the same was filled",
+                     tlv >= 0   ? "; the gearbox whine goes by your choice on the Mods page"
+                     : tlv == -2 ? "; the gearbox whine goes by the engine's, as you chose"
+                                 : "; the gearbox whine and the upshift bang go by it");
+            else
+                logf("%s: the gearbox's upgrade level wasn't found for this car (none of the %d car(s) seen driving "
+                     "their audio leads to this sound, and no level record like its was seen being filled), so the "
+                     "gearbox whine goes by the engine's (%d), as before",
+                     g->name, cars, level);
+        }
+        add_extra(s, car->pick("Transmission", s->trans_level, sibling), K_TRANS, 0, false, P_TRANS);
+        s->key.resize(16384);
         add_extra(s, car->pick("InternalL", level, sibling), K_CABIN, 1, true);
         add_extra(s, car->pick("InternalR", level, sibling), K_CABIN, 2, true);
     } else if (g->channel == 2) {
@@ -1882,9 +2452,11 @@ void make_dsp(Group* g) {
         const fh6::Set* csc = car->pick("CSC", slev, sibling);
         const fh6::Set* sup = car->pick("Super", slev, sibling);
         bool use_csc        = csc && (!sup || (sl >= 0 && kind != g_dsc_selector));
-        add_extra(s, use_csc ? csc : sup, K_SUPER, 0, false);
+        add_extra(s, use_csc ? csc : sup, K_SUPER, 0, false, use_csc ? P_CSC : P_DSC);
         const fh6::Set* turbo = car->pick("Turbo", tlev, sibling);
-        add_extra(s, turbo, K_TURBO, 0, false);
+        add_extra(s, turbo, K_TURBO, 0, false, P_TURBO);
+        s->turbo_level = tlev;
+        s->super_level = slev;
         // a car with turbo sets but none at this level has no turbo fitted, so no blow-off valve either
         bool fitted = turbo || !car->find("Turbo");
         int bkind = -1, blev = 0;
@@ -1896,6 +2468,7 @@ void make_dsp(Group* g) {
             blev  = slev;
         }
         if (bkind >= 0) {
+            s->bov_centrifugal = bkind == 1;
             s->bov_bank = car->bov_bank(bkind, blev, 1);
             for (int i = 0; i < 3; ++i) s->bov_sized[i] = car->bov_bank(bkind, blev, i);
         }
@@ -1903,11 +2476,22 @@ void make_dsp(Group* g) {
     // (the Exhaust group has no set: it only takes its stock loops out)
     s->src        = src_of(s->set);
     s->scale      = s->src == 2 ? top_of(s->set) : 1;
+    if (s->set && s->src == 0) {  // 0.9.0: the lowest revs the set was recorded at, the mix's first guess at the idle
+        double f = s->set->get("ControlValueFactor", 1), low = 1e18;
+        for (auto& e : s->set->emitters)
+            if (!e.loops.empty() && e.loops.front().rpm < low) low = e.loops.front().rpm;
+        s->lowest = low < 1e17 && f > 0 ? low / f : 0;
+    }
     s->voice.tune = g_tune;
     s->voice.gain = static_cast<double>(knob(K_GAIN)) * knob(s->main_knob);
     s->voice.bind(s->set, s->redline);
     // 0.3.0: the gear crack and limiter one-shots play in the Engine channel only; every set fades under the limiter
     if (g->channel == 0) s->voice.bind_oneshots(car);
+    if (!car->cracks.empty()) {  // 0.9.0: how long the car's gear cracks last, for the sets that don't play them
+        double n = 0;
+        for (auto& c : car->cracks) n += static_cast<double>(c.size());
+        s->voice.duck_len = n / static_cast<double>(car->cracks.size());
+    }
     s->voice.limiter_duck = g_limiter_duck;
     if (g_tunnel_on && sounds(s)) {
         s->tv.setup(g_tunnel);
@@ -1916,6 +2500,7 @@ void make_dsp(Group* g) {
     s->shaping            = g_shaping;
     s->shaping.rpm_scalar = g_use_rpm_scalar ? car->rpm_scalar : 1.0;
     s->buf.resize(16384);
+    s->lev.resize(16384);
     void* dsp = nullptr;
     t_pending = s;
     int r     = sys ? at<CreateDspFn>(RVA_SYS_CREATEDSP)(sys, &g_synth_desc, &dsp) : -5;
@@ -1943,9 +2528,9 @@ void make_dsp(Group* g) {
              sl, kind, s->bov_bank ? s->bov_bank->dir.c_str() : "none");
         int32_t v[10];
         if (level_record(obj, v))
-            logf("%s: the game's level record (+0x5C to +0x80: engine, exhaust, intake, supercharger, turbo, ?, ?, ?, ?, "
-                 "selector): %d %d %d %d %d %d %d %d %d %d", g->name, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8],
-                 v[9]);
+            logf("%s: the game's level record (+0x5C to +0x80: intake, camshaft (the Engine group's), exhaust, "
+                 "supercharger, turbo, camshaft again, ?, weight reduction, ?, selector): %d %d %d %d %d %d %d %d %d %d",
+                 g->name, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
     }
     if (!settle(kReady, s, dsp)) {  // kReady: the group's own update attaches it
         retire(s);
@@ -2163,6 +2748,39 @@ DWORD WINAPI worker(LPVOID) {
     if (!bytes_match({"group levels copy", RVA_LEVEL_COPY, {0x8B, 0x46, 0x6C, 0x89, 0x47, 0x38, 0x8B, 0x46}}) ||
         !g_api->hook_instruction(g_mod, "group levels (probe)", at<void*>(RVA_LEVEL_COPY), level_copy_at, nullptr))
         logf("the level record probe isn't hooked (this build differs there); nothing else changes");
+    // 0.9.0, optional too: the gearbox's own upgrade level, read where the game fills the level record
+    if (bytes_match({"level record filled", RVA_LEVEL_FILLED, {0xC6, 0x85, 0x99, 0x00, 0x00, 0x00, 0x00, 0x41}}) &&
+        bytes_match({"level record fill", RVA_LEVEL_FILL, {0x41, 0x8B, 0x85, 0x44, 0x4B, 0x00, 0x00, 0x89}}) &&
+        bytes_match({"car's audio object", RVA_AUDIO_OF_CAR, {0x48, 0x8B, 0x8F, 0xE0, 0x4D, 0x00, 0x00, 0x48}}) &&
+        bytes_match({"audio object's level record", RVA_RECORD_KEPT, {0x48, 0x8D, 0x8F, 0xF0, 0x01, 0x00, 0x00, 0x49}}) &&
+        g_api->hook_instruction(g_mod, "gearbox upgrade level", at<void*>(RVA_LEVEL_FILLED), level_fill_at, nullptr))
+        g_gear_hooked = true;
+    else
+        logf("the gearbox's upgrade level can't be read where the game fills a car's level record (this build differs "
+             "there)");
+    // twenty-second build, optional as well: each car, where it drives its audio, so a group leads back to its car
+    if (bytes_match({"car's audio update", RVA_CAR_AUDIO_UPDATE, {0xC5, 0xE8, 0x57, 0xD2, 0xC5, 0xF8, 0x2F, 0x91}}) &&
+        bytes_match({"car's audio object", RVA_AUDIO_OF_CAR, {0x48, 0x8B, 0x8F, 0xE0, 0x4D, 0x00, 0x00, 0x48}}) &&
+        bytes_match({"audio go-between's target", RVA_PROXY_TARGET, {0x4C, 0x8B, 0x47, 0x18, 0xC6, 0x44, 0x24, 0x28}}) &&
+        bytes_match({"audio object's groups", RVA_AUDIO_GROUPS, {0x48, 0x8D, 0x79, 0x50, 0x80, 0xBD, 0x98, 0x00}}) &&
+        g_api->hook_instruction(g_mod, "car's audio update", at<void*>(RVA_CAR_AUDIO_UPDATE), car_audio_at, nullptr))
+        g_car_hooked = true;
+    else
+        logf("cars can't be followed to their sounds (this build differs there, or the line above says why)%s",
+             g_gear_hooked ? ", so a car that was there before the wrapper started keeps the engine's upgrade for its "
+                             "gearbox whine; nothing else changes"
+                           : "");
+    if (!g_gear_hooked && !g_car_hooked)
+        logf("the gearbox's upgrade level can't be read at all, so the gearbox whine goes by the engine's upgrade, as "
+             "before; nothing else changes");
+    // twenty-third build: whose car a group belongs to (nothing is hooked for it: the group has the flag)
+    g_focus_known =
+        bytes_match({"player's car found", RVA_FOCUS_FOUND, {0x48, 0x85, 0xC0, 0x0F, 0x95, 0xC1, 0x41, 0x88}}) &&
+        bytes_match({"group's Focus flag", RVA_FOCUS_COPY, {0x0F, 0xB6, 0x86, 0x6B, 0x01, 0x00, 0x00, 0x89}}) &&
+        bytes_match({"group's Focus sent", RVA_FOCUS_SENT, {0xC5, 0xF9, 0x6E, 0x8B, 0xCC, 0xFE, 0xFF, 0xFF}});
+    if (!g_focus_known)
+        logf("the player's car can't be told from the others (this build differs there), so every car is mixed like "
+             "the player's, as before; nothing else changes");
     if (!g_api->enable_hooks(g_mod, nullptr)) {
         logf("the hooks couldn't be switched on, so the wrapper stays off");
         g_api->disable_hooks(g_mod, nullptr);
@@ -2181,8 +2799,97 @@ DWORD WINAPI worker(LPVOID) {
     logf("supercharger gain %.2f; backfires above %.0f rpm, gain %.2f, follow-up chance %.2f, from %s; throttle body gain "
          "%.2f", knob(K_SUPER), g_shaping.backfire_min_rpm, knob(K_BACKFIRE), knob(K_BACKFIRE_MORE),
          g_backfire_source.load() ? "the game's flag" : "the throttle", knob(K_TBODY));
+    logf("FH6's own mix %s (Fh6Mix); the rev limiter: %s (LimiterMode %d); the gear lever is heard %s; the cockpit is "
+         "camera view %d (CockpitView)",
+         g_fh6_mix.load() ? "on: each part plays at the level FH6's car event gives it" : "off: each part plays as its set has it",
+         g_limiter_mode.load() == 0   ? "the engine's own sound through the game's fuel cuts; the limiter's recordings aren't heard"
+         : g_limiter_mode.load() == 1 ? "the limiter's recordings play on top of the engine"
+         : g_limiter_mode.load() == 2 ? "the limiter's recordings only push the exhaust down and aren't heard themselves"
+                                      : "the limiter's recordings play on top of the engine and, with backfires, push the exhaust down",
+         g_limiter_mode.load(), g_lever_outside ? "in every view" : "in the cockpit only", g_interior_view);
+    logf("FH6's mix for cars that aren't the player's %s (OtherCarsMix)%s", g_other_mix.load() ? "on" : "off",
+         !g_fh6_mix.load()     ? ": it does nothing with FH6's own mix off"
+         : g_other_mix.load() ? ": their parts play at the levels FH6's event for such a car gives them"
+                              : ": they are mixed like the player's car");
+    logf("FH6's low cut %s (LowCut=%d): %s", g_low_cut.load() ? "on" : "off", g_low_cut.load(),
+         g_low_cut.load() == 1   ? "FH6 sounds leave the game with the low end FH6's own mixer gives them (the rumble "
+                                   "under about 40 Hz gone), allowing for the 80 Hz high-pass FH2's mixer already has "
+                                   "on a car's engine: here 18.5 dB down at 26 Hz and 2 to 3 dB up from 50 to 110 Hz"
+         : g_low_cut.load() == 2 ? "FH6's cut alone, as if FH2's mixer had no filter of its own: 29 dB down at 26 Hz, "
+                                   "3 dB at 53 Hz, nothing from 80 Hz up"
+                                 : "the low end is left as FH2's mixer has it, which measured in game is within "
+                                   "about 2 dB of FH6's own");
+    logf("FH6's equalisers %s (Fh6Eq): %s", g_fh6_eq.load() ? "on" : "off",
+         g_fh6_eq.load() ? (g_fh6_mix.load() ? "FH6's master steps on every car (120 Hz 1.5 dB down, the top up to 2 dB "
+                                               "from 8 kHz) and the exhaust's own on the player's car (1 kHz half a dB "
+                                               "up, the top up to 1.5 dB from 4.5 kHz)"
+                                             : "FH6's master steps on every car (120 Hz 1.5 dB down, the top up to 2 dB "
+                                               "from 8 kHz); the exhaust's own needs FH6's mix on")
+                         : "the tone is left as before the twenty-sixth build");
+    logf("FH6's upshift bang %s (ShiftBang) and overrun pops %s (OverrunPops)%s", g_shift_bang.load() ? "on" : "off",
+         g_overrun.load() ? "on" : "off", g_fh6_mix.load() ? "" : ": neither plays with FH6's own mix off");
+    logf("FH6's cam lope %s (CamLope=%d): with a race camshaft the exhaust's level dips about twice a second under "
+         "1,500 rpm%s%s",
+         g_cam_lope.load() ? "on" : "off", g_cam_lope.load(),
+         g_cam_lope.load() == 2 ? ", whatever the throttle, as FH6's own event has it"
+         : g_cam_lope.load() ? ", off the throttle only: it leaves as the throttle opens" : "",
+         g_fh6_mix.load() ? "" : "; it doesn't play with FH6's own mix off");
+    logf("the engine's recorded cycles are put together %s (GrainRules=%d)",
+         g_grain_rules.load() ? "by the rules FH3's synth has: each carries on into the one recorded after it"
+                              : "by SynthWrapper's earlier rules",
+         g_grain_rules.load());
+    logf("gear changes: %s (GearRules=%d)",
+         g_gear_rules.load() ? "as in FH3's synth: the gear crack's envelope turns the engine down while the crack "
+                               "plays, and the volume after a gear change runs after upshifts only"
+                             : "the gear crack's envelope shapes the crack itself, and the volume after a gear "
+                               "change runs after every gear change",
+         g_gear_rules.load());
+    logf("upshifts: %s (ShiftLift=%d)",
+         g_shift_lift.load() ? "the game's lift for the shift reaches the engine sound, which dips for it"
+                             : "the engine sound keeps the throttle through the shift",
+         g_shift_lift.load());
+    logf("under the bottom of a sound's rev range (its MinRPM) %s (IdleRevs=%d)",
+         g_idle_revs.load() ? "the sound follows the engine's revs down, as FH6 plays it: a car that idles lower "
+                              "than that idles at its own revs"
+                            : "the sound stays there, as before: a car that idles lower than that plays the sound "
+                              "too high at idle",
+         g_idle_revs.load());
+    logf("on a part throttle, while the on-throttle and off-throttle sound play together, their level %s "
+         "(ChangeoverLevel=%d)",
+         g_blend_level.load() ? "is kept at what the two add up to apart, so it doesn't sag or swell where the two "
+                                "recordings are out of step"
+                              : "is left as it comes, as before: it sags and swells where the two recordings are "
+                                "out of step",
+         g_blend_level.load());
+    logf("where two recordings of the engine play together (neighbouring rev loops, the loops and the sweep) their "
+         "level %s (CrossfadeLevel=%d)",
+         g_even_level.load() ? "is kept at what they add up to apart, so it doesn't rise where they overlap"
+                             : "is left as it comes, as before: up to 3 dB louder where they overlap",
+         g_even_level.load());
+    logf("in gear the choice between the steady recordings and the accelerating ones goes by %s (RateTrend=%d)",
+         g_rate_trend.load() ? "the trend of the revs, so the driveline's shuffle doesn't flick it back and forth"
+                             : "every move of the revs, as FH3's synth takes it",
+         g_rate_trend.load());
+    logf("cinematic mode is %s (Cinematic=%d, CinematicAmount=%.2f)",
+         g_cinematic.load() ? "on: every car boomy and loud, with a bigger tunnel and louder bangs and pops"
+                            : "off",
+         g_cinematic.load(), knob(K_CINEMA));
+    logf("in gear the revs are eased over the Rev smoothing time%s (RevCatchUp=%d)",
+         g_rev_catch.load() ? ", and quicker once the note is more than about a semitone behind the rev counter "
+                              "(RevCatchUpCents), so a big move is not left behind"
+                            : " however far behind the note is, as before",
+         g_rev_catch.load());
+    logf("with the clutch in or in neutral the revs are %s (FreeRevs=%d)",
+         g_free_revs.load() ? "followed quickly, so a blip, a rev-matched downshift or a launch sounds as the rev "
+                              "counter shows it (FreeRevMs)"
+                            : "eased as in gear, as before: a blip peaks lower and later than the rev counter",
+         g_free_revs.load());
+    logf("the on-throttle and off-throttle sound change over %s (ThrottleChangeover=%d)",
+         g_changeover.load() ? "as in FH3's synth: off-throttle out by throttle 0.10, on-throttle in from 0.20"
+                             : "in one crossfade from throttle 0.05 to 0.35",
+         g_changeover.load());
     logf("0.8.0 parts: turbo gain %.2f (pitch %.2f), blow-off gain %.2f above boost %.2f, gearbox whine gain %.2f (level "
-         "%d, -1 = the engine's; speed x%.2f; full at %.0f rpm, 0 = the redline), gear lever gain %.2f, cabin gain %.2f "
+         "%d, -1 = the gearbox's own upgrade, -2 = the engine's; speed x%.2f; full at %.0f rpm, 0 = the redline), gear lever gain %.2f, cabin gain %.2f "
          "(view %d), reverse tone gain %.2f, engine pitch %.2f, volume after a gear change %s, positive-displacement "
          "selector %d",
          knob(K_TURBO), knob(K_TURBO_PITCH), knob(K_BOV), g_shaping.bov_min_boost, knob(K_TRANS), g_trans_level.load(),
@@ -2206,7 +2913,7 @@ DWORD WINAPI worker(LPVOID) {
 // the ini to the saver thread, which writes a second after the last change, so a held stick is one write.
 
 std::atomic<int> g_enabled_next{1};
-std::atomic<int> g_page_dirty{0};  // bit 0 Enabled, bit 1 TransmissionLevel, bit 2 BackfireSource
+std::atomic<int> g_page_dirty{0};  // bit 0 Enabled, bit 1 TransmissionLevel, bit 2 BackfireSource, 3 Fh6Mix, 4 LimiterMode, 5 ShiftBang, 6 OverrunPops, 7 GrainRules, 8 GearRules, 9 CamLope, 10 IdleRevs, 11 ChangeoverLevel, 12 FreeRevs, 13 RevCatchUp, 14 CrossfadeLevel, 15 RateTrend, 16 Cinematic, 17 OtherCarsMix, 18 LowCut, 19 Fh6Eq, 20 ShiftLift
 
 void on_knob(void* user, const char*, float value) {
     int k = static_cast<int>(reinterpret_cast<intptr_t>(user));
@@ -2224,7 +2931,8 @@ void on_enabled(void*, const char*, int value) {
 }
 
 void on_trans_level(void*, const char*, int value) {
-    g_trans_level.store(value < 1 || value > 4 ? -1 : value - 1);  // the first choice follows the engine's upgrade
+    // the first choice follows the gearbox's own upgrade, the last the engine's (as before 0.9.0)
+    g_trans_level.store(value == 5 ? -2 : value < 1 || value > 4 ? -1 : value - 1);
     g_page_dirty.fetch_or(2);
     g_knob_changed.store(GetTickCount64());
 }
@@ -2232,6 +2940,116 @@ void on_trans_level(void*, const char*, int value) {
 void on_backfire_source(void*, const char*, int value) {
     g_backfire_source.store(value == 1 ? 1 : 0);
     g_page_dirty.fetch_or(4);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_fh6_mix(void*, const char*, int value) {
+    g_fh6_mix.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(8);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_other_mix(void*, const char*, int value) {
+    g_other_mix.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(131072);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_low_cut(void*, const char*, int value) {
+    static int was = 1;  // on again after off: the way it was on (2 comes from the ini only)
+    if (int now = g_low_cut.load()) was = now;
+    g_low_cut.store(value ? was : 0);
+    g_page_dirty.fetch_or(262144);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_fh6_eq(void*, const char*, int value) {
+    g_fh6_eq.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(524288);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_shift_bang(void*, const char*, int value) {
+    g_shift_bang.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(32);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_overrun(void*, const char*, int value) {
+    g_overrun.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(64);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_cam_lope(void*, const char*, int value) {
+    g_cam_lope.store(value ? (g_cam_lope.load() == 2 ? 2 : 1) : 0);  // 2 (the ini's) stays 2 while it is on
+    g_page_dirty.fetch_or(512);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_even_level(void*, const char*, int value) {
+    g_even_level.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(16384);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_rate_trend(void*, const char*, int value) {
+    g_rate_trend.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(32768);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_cinematic(void*, const char*, int value) {
+    g_cinematic.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(65536);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_rev_catch(void*, const char*, int value) {
+    g_rev_catch.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(8192);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_free_revs(void*, const char*, int value) {
+    g_free_revs.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(4096);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_blend_level(void*, const char*, int value) {
+    g_blend_level.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(2048);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_idle_revs(void*, const char*, int value) {
+    g_idle_revs.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(1024);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_shift_lift(void*, const char*, int value) {
+    g_shift_lift.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(1048576);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_gear_rules(void*, const char*, int value) {
+    g_gear_rules.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(256);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_grain_rules(void*, const char*, int value) {
+    g_grain_rules.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(128);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_limiter_mode(void*, const char*, int value) {
+    g_limiter_mode.store(value < 0 || value > 3 ? 0 : value);
+    g_page_dirty.fetch_or(16);
     g_knob_changed.store(GetTickCount64());
 }
 
@@ -2268,7 +3086,28 @@ DWORD WINAPI saver(LPVOID) {
             put(L"Synth", "TransmissionLevel", text);
         }
         if (bits & 4) put(L"Synth", "BackfireSource", g_backfire_source.load() ? "1" : "0");
-        saved += (bits & 1) + ((bits >> 1) & 1) + ((bits >> 2) & 1);
+        if (bits & 8) put(L"Synth", "Fh6Mix", g_fh6_mix.load() ? "1" : "0");
+        if (bits & 16) {
+            std::snprintf(text, sizeof text, "%d", g_limiter_mode.load());
+            put(L"Synth", "LimiterMode", text);
+        }
+        if (bits & 32) put(L"Synth", "ShiftBang", g_shift_bang.load() ? "1" : "0");
+        if (bits & 64) put(L"Synth", "OverrunPops", g_overrun.load() ? "1" : "0");
+        if (bits & 128) put(L"Synth", "GrainRules", g_grain_rules.load() ? "1" : "0");
+        if (bits & 256) put(L"Synth", "GearRules", g_gear_rules.load() ? "1" : "0");
+        if (bits & 512) put(L"Synth", "CamLope", g_cam_lope.load() == 2 ? "2" : g_cam_lope.load() ? "1" : "0");
+        if (bits & 1024) put(L"Synth", "IdleRevs", g_idle_revs.load() ? "1" : "0");
+        if (bits & 2048) put(L"Synth", "ChangeoverLevel", g_blend_level.load() ? "1" : "0");
+        if (bits & 4096) put(L"Synth", "FreeRevs", g_free_revs.load() ? "1" : "0");
+        if (bits & 8192) put(L"Synth", "RevCatchUp", g_rev_catch.load() ? "1" : "0");
+        if (bits & 16384) put(L"Synth", "CrossfadeLevel", g_even_level.load() ? "1" : "0");
+        if (bits & 32768) put(L"Synth", "RateTrend", g_rate_trend.load() ? "1" : "0");
+        if (bits & 65536) put(L"Synth", "Cinematic", g_cinematic.load() ? "1" : "0");
+        if (bits & 131072) put(L"Synth", "OtherCarsMix", g_other_mix.load() ? "1" : "0");
+        if (bits & 262144) put(L"Synth", "LowCut", g_low_cut.load() == 2 ? "2" : g_low_cut.load() ? "1" : "0");
+        if (bits & 524288) put(L"Synth", "Fh6Eq", g_fh6_eq.load() ? "1" : "0");
+        if (bits & 1048576) put(L"Synth", "ShiftLift", g_shift_lift.load() ? "1" : "0");
+        for (int b = 0; b < 21; ++b) saved += (bits >> b) & 1;
         if (saved && !failed) logf("saved %d setting(s) from the Mods page to SynthWrapper.ini", saved);
         g_knob_changed.compare_exchange_strong(at, 0);  // a change since then keeps its stamp, and is saved next
     }
@@ -2290,6 +3129,187 @@ bool add_enabled_row() {
 
 int add_sound_rows() {
     int added = 0;
+    {  // 0.9.0: FH6's own mix, heard at once
+        FH2Setting r{};
+        r.size        = sizeof r;
+        r.key         = "Fh6Mix";
+        r.label       = "FH6's own mix";
+        r.description = "Each part of the sound (turbo, supercharger, blow-off, gearbox, exhaust) at the level FH6 "
+                        "plays it, by upgrade, camera and throttle. Off: each part as recorded. The sliders below "
+                        "work on top either way.";
+        r.value       = g_fh6_mix.load() ? 1 : 0;
+        r.on_change   = on_fh6_mix;
+        if (g_api->add_setting(g_mod, &r)) ++added;
+    }
+    {  // twenty-third build: FH6's mix for cars that aren't the player's, heard at once
+        FH2Setting r{};
+        r.size        = sizeof r;
+        r.key         = "OtherCarsMix";
+        r.label       = "FH6's mix for other cars";
+        r.description = "Other drivers' cars with FH6 sounds play each part at the level FH6 gives a car that isn't "
+                        "yours: a louder turbo and backfires, a steady gearbox whine, no lift at idle. Off: mixed "
+                        "like your own car. Needs FH6's own mix on.";
+        r.value       = g_other_mix.load() ? 1 : 0;
+        r.on_change   = on_other_mix;
+        if (g_api->add_setting(g_mod, &r)) ++added;
+    }
+    {  // twenty-fourth build: FH6's low cut, heard at once
+        FH2Setting r{};
+        r.size        = sizeof r;
+        r.key         = "LowCut";
+        r.label       = "FH6's low cut";
+        r.description = "Gives FH6 engine sounds the low end FH6's own mixer gives them: the deep throb under an "
+                        "idling engine (under about 40 Hz) goes, and the bass just above it is a touch fuller, "
+                        "as FH2's own filter was read to take more of that than FH6's. On by default. Off: FH2's "
+                        "mixer as it is, which in game already gives about FH6's low end.";
+        r.value       = g_low_cut.load() ? 1 : 0;
+        r.on_change   = on_low_cut;
+        if (g_api->add_setting(g_mod, &r)) ++added;
+    }
+    {  // twenty-sixth build: FH6's equalisers, heard at once
+        FH2Setting r{};
+        r.size        = sizeof r;
+        r.key         = "Fh6Eq";
+        r.label       = "FH6's equalisers";
+        r.description = "Gives FH6 engine sounds the tone FH6's own mixer gives them: a little brighter at the top, "
+                        "a touch less boom at 120 Hz, and on your own car the exhaust a little crisper. "
+                        "Off: as before.";
+        r.value       = g_fh6_eq.load() ? 1 : 0;
+        r.on_change   = on_fh6_eq;
+        if (g_api->add_setting(g_mod, &r)) ++added;
+    }
+    {  // 0.9.0: cinematic mode, heard at once
+        FH2Setting r{};
+        r.size        = sizeof r;
+        r.key         = "Cinematic";
+        r.label       = "Cinematic mode";
+        r.description = "Every car boomy and loud, the way a film would mix it: more bass, the quiet parts brought "
+                        "up, a bigger echo in tunnels and a little of it everywhere, louder bangs and pops. "
+                        "\"Cinematic strength\" below sets how far it goes.";
+        r.value       = g_cinematic.load() ? 1 : 0;
+        r.on_change   = on_cinematic;
+        if (g_api->add_setting(g_mod, &r)) ++added;
+    }
+    {  // ... and the two sounds FH6 makes of the car's backfire sounds, heard at once
+        FH2Setting r{};
+        r.size        = sizeof r;
+        r.key         = "ShiftBang";
+        r.label       = "Upshift bang";
+        r.description = "FH6's bang from the exhaust on an upshift at high revs with your foot down: none below "
+                        "3,000 rpm, full from 5,000. Needs FH6's own mix on. The Backfires slider sets how loud.";
+        r.value       = g_shift_bang.load() ? 1 : 0;
+        r.on_change   = on_shift_bang;
+        if (g_api->add_setting(g_mod, &r)) ++added;
+        FH2Setting o{};
+        o.size        = sizeof o;
+        o.key         = "OverrunPops";
+        o.label       = "Overrun pops";
+        o.description = "FH6's pops from the exhaust when you lift off above 2,000 rpm: soft and few on a stock "
+                        "car, louder with a better exhaust, more with a sport or race turbo. Needs FH6's own mix on. "
+                        "The Backfires slider sets how loud.";
+        o.value       = g_overrun.load() ? 1 : 0;
+        o.on_change   = on_overrun;
+        if (g_api->add_setting(g_mod, &o)) ++added;
+        FH2Setting cl{};  // FH6's cam lope, heard at once
+        cl.size        = sizeof cl;
+        cl.key         = "CamLope";
+        cl.label       = "Cam lope";
+        cl.description = "FH6's lumpy idle with a race camshaft: off the throttle under 1,500 rpm the exhaust dips "
+                         "for a moment about twice a second. Needs FH6's own mix on.";
+        cl.value       = g_cam_lope.load() ? 1 : 0;
+        cl.on_change   = on_cam_lope;
+        if (g_api->add_setting(g_mod, &cl)) ++added;
+        FH2Setting g{};  // how the recorded engine cycles are put together, heard at once
+        g.size        = sizeof g;
+        g.key         = "GrainRules";
+        g.label       = "Cycles in recorded order";
+        g.description = "On: each engine cycle carries on into the one recorded after it, as FH3's synth does, "
+                        "for a cleaner engine note. Off: the cycles put together as before 0.9.0.";
+        g.value       = g_grain_rules.load() ? 1 : 0;
+        g.on_change   = on_grain_rules;
+        if (g_api->add_setting(g_mod, &g)) ++added;
+        FH2Setting c{};  // on trial: FH3's gear change, heard from the next gear change
+        c.size        = sizeof c;
+        c.key         = "GearRules";
+        c.label       = "Engine dips on gear change";
+        c.description = "On: on cars whose FH6 sound has it, the engine dips for a moment under the gear crack on "
+                        "an upshift, and the lift in volume after a gear change comes after upshifts only, as "
+                        "FH3's synth does both. Off: as before 0.9.0.";
+        c.value       = g_gear_rules.load() ? 1 : 0;
+        c.on_change   = on_gear_rules;
+        if (g_api->add_setting(g_mod, &c)) ++added;
+        FH2Setting sl{};  // the thirty-first build, heard from the next upshift
+        sl.size        = sizeof sl;
+        sl.key         = "ShiftLift";
+        sl.label       = "Engine eases off for upshifts";
+        sl.description = "On: the engine sound eases off for the moment of each upshift, as the game shuts the "
+                         "throttle for it, so it dips as it does in FH6. Off: the sound keeps the throttle "
+                         "through the shift, as before.";
+        sl.value       = g_shift_lift.load() ? 1 : 0;
+        sl.on_change   = on_shift_lift;
+        if (g_api->add_setting(g_mod, &sl)) ++added;
+        FH2Setting ir{};  // under a set's lowest recorded revs, heard at once
+        ir.size        = sizeof ir;
+        ir.key         = "IdleRevs";
+        ir.label       = "Idle at the car's own revs";
+        ir.description = "On: a car that idles lower than the bottom of its FH6 sound's rev range idles at its own "
+                         "revs, the sound slowed to them, as FH6 plays it. Off: the sound stays at the bottom of "
+                         "its range, as before 0.9.0, which can make the idle too high and its parts out of tune.";
+        ir.value       = g_idle_revs.load() ? 1 : 0;
+        ir.on_change   = on_idle_revs;
+        if (g_api->add_setting(g_mod, &ir)) ++added;
+        FH2Setting bl{};  // the level on a part throttle, heard at once
+        bl.size        = sizeof bl;
+        bl.key         = "ChangeoverLevel";
+        bl.label       = "Steady part-throttle level";
+        bl.description = "On: on a light, steady throttle the engine keeps an even level. Off: as before 0.9.0, the "
+                         "on-throttle and off-throttle recordings are simply added, and the level sags and swells "
+                         "where the two are out of step.";
+        bl.value       = g_blend_level.load() ? 1 : 0;
+        bl.on_change   = on_blend_level;
+        if (g_api->add_setting(g_mod, &bl)) ++added;
+        FH2Setting fr{};  // the revs with the clutch in, heard at once
+        fr.size        = sizeof fr;
+        fr.key         = "FreeRevs";
+        fr.label       = "Quick revs with the clutch in";
+        fr.description = "On: with the clutch in or in neutral the engine's note follows the rev counter straight "
+                         "away: a blip, a rev-matched downshift, revving at a standstill. Off: as before 0.9.0, eased "
+                         "as in gear, so a blip peaks lower and later than the rev counter.";
+        fr.value       = g_free_revs.load() ? 1 : 0;
+        fr.on_change   = on_free_revs;
+        if (g_api->add_setting(g_mod, &fr)) ++added;
+        FH2Setting rc{};  // the revs in gear when far behind, heard at once
+        rc.size        = sizeof rc;
+        rc.key         = "RevCatchUp";
+        rc.label       = "Revs catch up in gear";
+        rc.description = "On: in gear the engine's note is not left more than about a semitone behind the rev "
+                         "counter: wheelspin, a hard lift, the revs dropping after a gear change. Off: as before "
+                         "0.9.0, eased by Rev smoothing however far behind it is.";
+        rc.value       = g_rev_catch.load() ? 1 : 0;
+        rc.on_change   = on_rev_catch;
+        if (g_api->add_setting(g_mod, &rc)) ++added;
+        FH2Setting ev{};  // the level where an emitter's recordings overlap, heard at once
+        ev.size        = sizeof ev;
+        ev.key         = "CrossfadeLevel";
+        ev.label       = "Even level between recordings";
+        ev.description = "On: where two recordings of the engine play together (between the revs they were made "
+                         "at, and while it changes from steady to accelerating) the level stays that of the "
+                         "recordings. Off: as before 0.9.0, up to 3 dB louder there.";
+        ev.value       = g_even_level.load() ? 1 : 0;
+        ev.on_change   = on_even_level;
+        if (g_api->add_setting(g_mod, &ev)) ++added;
+        FH2Setting rt{};  // loops or granular by the revs' trend, heard at once
+        rt.size        = sizeof rt;
+        rt.key         = "RateTrend";
+        rt.label       = "Steady choice of recording";
+        rt.description = "On: in gear the engine changes between its steady recordings and its accelerating ones by "
+                         "where the revs are heading, so the driveline's shuffle doesn't flick it back and forth; "
+                         "the accelerating sound then comes in a little later. Off (the default): by every move "
+                         "of the revs.";
+        rt.value       = g_rate_trend.load() ? 1 : 0;
+        rt.on_change   = on_rate_trend;
+        if (g_api->add_setting(g_mod, &rt)) ++added;
+    }
     for (int k = 0; k < K_COUNT; ++k) {
         const KnobDef& d = kKnobs[k];
         FH2Setting r{};
@@ -2310,20 +3330,36 @@ int add_sound_rows() {
         if (g_api->add_setting(g_mod, &r)) ++added;
     }
     if (g_api->api_version >= 9) {  // rows that pick one of a list
-        static const char* const kTrans[] = {"By engine upgrade", "Stock", "Street", "Sport", "Race"};
+        static const char* const kTrans[] = {"By gearbox upgrade", "Stock", "Street", "Sport", "Race", "By engine upgrade"};
         FH2Setting r{};
         r.size         = sizeof r;
         r.key          = "TransmissionLevel";
         r.label        = "Gearbox whine type";
-        r.description  = "Which of the car's gearbox sounds plays, on cars whose sound has more than one. "
+        r.description  = "Which of the car's gearbox sounds plays, on cars whose sound has more than one: by the "
+                         "gearbox fitted, one you pick, or by the engine's upgrade as before 0.9. "
                          "Applies the next time the car loads.";
         r.kind         = FH2_SETTING_CHOICE;
         int lv         = g_trans_level.load();
-        r.value        = lv < 0 || lv > 3 ? 0 : lv + 1;
+        r.value        = lv == -2 ? 5 : lv < 0 || lv > 3 ? 0 : lv + 1;
         r.on_change    = on_trans_level;
         r.choices      = kTrans;
-        r.choice_count = 5;
+        r.choice_count = 6;
         if (g_api->add_setting(g_mod, &r)) ++added;
+
+        static const char* const kLimiter[] = {"Engine's own", "Recorded bounces", "Exhaust ducked only",
+                                               "Bounces, exhaust ducked"};
+        FH2Setting m{};
+        m.size         = sizeof m;
+        m.key          = "LimiterMode";
+        m.label        = "Rev limiter sound";
+        m.description  = "Engine's own: the engine itself stutters with each fuel cut, as in FH6. Bounces: the "
+                         "limiter's recordings over a steady engine. The Rev limiter slider sets how strong.";
+        m.kind         = FH2_SETTING_CHOICE;
+        m.value        = g_limiter_mode.load();
+        m.on_change    = on_limiter_mode;
+        m.choices      = kLimiter;
+        m.choice_count = 4;
+        if (g_api->add_setting(g_mod, &m)) ++added;
 
         static const char* const kPops[] = {"When you lift off", "When FH2 says so"};
         FH2Setting b{};
@@ -2353,7 +3389,7 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
     FH2ModInfo info{};
     info.size             = sizeof info;
     info.name             = "SynthWrapper";
-    info.version          = "0.8.2";
+    info.version          = "0.9.0";
     info.github_repo      = "Trinculo54/SynthWrapper";
     info.platform_version = "2.9.0";  // car packs (and their media name, for the rename)
     info.check_updates    = 1;
