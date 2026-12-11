@@ -40,7 +40,8 @@ In the game: MODS, then SynthWrapper. A switch for the whole mod (needs a
 restart), FH6's own mix (each part at the level FH6 plays it; off: as
 recorded), FH6's bang on an upshift, its pops when you lift off and its
 lumpy idle with a race camshaft (all three need FH6's own mix), the
-engine easing off for each upshift as it does in FH6, a volume for every part of the sound, engine and turbo pitch,
+engine easing off for each upshift as it does in FH6, its full rise from
+idle to full throttle as FH6 has it, a volume for every part of the sound, engine and turbo pitch,
 which gearbox whine plays and how the rev limiter sounds. A slider is heard as it moves and is saved
 a second later. Every setting, and a few more, is in SynthWrapper.ini
 with a note on what it does.

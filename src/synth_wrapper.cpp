@@ -381,6 +381,10 @@ std::atomic<int> g_grain_rules{1};   // fh6::Tune::rules: 1 = the engine's cycle
                                      // (the default), 0 = SynthWrapper's rules before 0.9.0
 std::atomic<int> g_shift_lift{1};    // fh6::Shaping::lift_upshift: 1 = an upshift's lift reaches the synth (the
                                      // thirty-first build), so the engine dips for the shift as in FH6; 0 = held
+std::atomic<int> g_rise_trim{1};     // the thirty-second build: 1 = the engine's sound goes into FH2's mixer 2.5 dB
+                                     // lower (kRiseTrim), so the compressor on FH2's cars' bus (-27 dB, 4:1) squeezes
+                                     // less of the rise from idle away and it comes out as FH6's; 0 = as before
+constexpr float kRiseTrim = 0.75f;   // -2.5 dB: fitted to a recording of FH2 (the Integra's pull, 2026-12-08)
 std::atomic<int> g_gear_rules{1};    // fh6::Tune::gear: 1 = FH3's gear change: the gear crack's envelope turns the set
                                      // down while the crack plays, and the volume after a gear change runs after
                                      // upshifts only (the default); 0 = as before 0.9.0
@@ -612,6 +616,7 @@ void load_settings() {
     g_changeover.store(GetPrivateProfileIntW(L"Synth", L"ThrottleChangeover", 0, ini.c_str()) == 1 ? 1 : 0);
     g_gear_rules.store(GetPrivateProfileIntW(L"Synth", L"GearRules", 1, ini.c_str()) == 0 ? 0 : 1);
     g_shift_lift.store(GetPrivateProfileIntW(L"Synth", L"ShiftLift", 1, ini.c_str()) == 0 ? 0 : 1);
+    g_rise_trim.store(GetPrivateProfileIntW(L"Synth", L"RiseFromIdle", 1, ini.c_str()) == 0 ? 0 : 1);
     g_idle_revs.store(GetPrivateProfileIntW(L"Synth", L"IdleRevs", 1, ini.c_str()) == 0 ? 0 : 1);
     g_blend_level.store(GetPrivateProfileIntW(L"Synth", L"ChangeoverLevel", 1, ini.c_str()) == 0 ? 0 : 1);
     g_even_level.store(GetPrivateProfileIntW(L"Synth", L"CrossfadeLevel", 1, ini.c_str()) == 0 ? 0 : 1);
@@ -1343,9 +1348,12 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
     const float* ml = s->routed ? s->bufL.data() : nullptr;
     const float* mr = s->routed ? s->bufR.data() : nullptr;
     const bool keep = in && dry > 0;
-    float peak      = 0;
+    // the thirty-second build: the engine's own sound (not FH2's, kept underneath) goes into FH2's mixer 2.5 dB lower,
+    // so the compressor on the cars' bus leaves FH6's rise from idle (RiseFromIdle)
+    const float trim = g_rise_trim.load(rx) ? kRiseTrim : 1.0f;
+    float peak       = 0;
     for (unsigned f = 0; f < length; ++f) {
-        float v      = m[f];
+        float v      = m[f] * trim;
         float* frame = out + static_cast<size_t>(f) * ch;
         if (keep) {
             const float* src = in + static_cast<size_t>(f) * ch;
@@ -1354,13 +1362,14 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
             for (int c = 0; c < ch; ++c) frame[c] = v;
         }
         if (ml) {
+            const float lf = ml[f] * trim, rf = mr[f] * trim;
             if (ch >= 2) {
-                frame[0] += ml[f];
-                frame[1] += mr[f];
+                frame[0] += lf;
+                frame[1] += rf;
             } else {
-                frame[0] += 0.7071f * (ml[f] + mr[f]);
+                frame[0] += 0.7071f * (lf + rf);
             }
-            v += 0.7071f * (ml[f] + mr[f]);
+            v += 0.7071f * (lf + rf);
         }
         float a = v < 0 ? -v : v;
         if (a > peak || v != v) peak = v != v ? 1e30f : a;
@@ -2848,6 +2857,12 @@ DWORD WINAPI worker(LPVOID) {
          g_shift_lift.load() ? "the game's lift for the shift reaches the engine sound, which dips for it"
                              : "the engine sound keeps the throttle through the shift",
          g_shift_lift.load());
+    logf("rise from idle: %s (RiseFromIdle=%d)",
+         g_rise_trim.load() ? "the engine sound goes into FH2's mixer 2.5 dB lower, so its compressor leaves the rise "
+                              "from idle to full throttle as FH6 has it"
+                            : "the engine sound goes into FH2's mixer at full level, and its compressor takes about "
+                              "1.5 dB off the rise from idle",
+         g_rise_trim.load());
     logf("under the bottom of a sound's rev range (its MinRPM) %s (IdleRevs=%d)",
          g_idle_revs.load() ? "the sound follows the engine's revs down, as FH6 plays it: a car that idles lower "
                               "than that idles at its own revs"
@@ -2913,7 +2928,7 @@ DWORD WINAPI worker(LPVOID) {
 // the ini to the saver thread, which writes a second after the last change, so a held stick is one write.
 
 std::atomic<int> g_enabled_next{1};
-std::atomic<int> g_page_dirty{0};  // bit 0 Enabled, bit 1 TransmissionLevel, bit 2 BackfireSource, 3 Fh6Mix, 4 LimiterMode, 5 ShiftBang, 6 OverrunPops, 7 GrainRules, 8 GearRules, 9 CamLope, 10 IdleRevs, 11 ChangeoverLevel, 12 FreeRevs, 13 RevCatchUp, 14 CrossfadeLevel, 15 RateTrend, 16 Cinematic, 17 OtherCarsMix, 18 LowCut, 19 Fh6Eq, 20 ShiftLift
+std::atomic<int> g_page_dirty{0};  // bit 0 Enabled, bit 1 TransmissionLevel, bit 2 BackfireSource, 3 Fh6Mix, 4 LimiterMode, 5 ShiftBang, 6 OverrunPops, 7 GrainRules, 8 GearRules, 9 CamLope, 10 IdleRevs, 11 ChangeoverLevel, 12 FreeRevs, 13 RevCatchUp, 14 CrossfadeLevel, 15 RateTrend, 16 Cinematic, 17 OtherCarsMix, 18 LowCut, 19 Fh6Eq, 20 ShiftLift, 21 RiseFromIdle
 
 void on_knob(void* user, const char*, float value) {
     int k = static_cast<int>(reinterpret_cast<intptr_t>(user));
@@ -3035,6 +3050,12 @@ void on_shift_lift(void*, const char*, int value) {
     g_knob_changed.store(GetTickCount64());
 }
 
+void on_rise_trim(void*, const char*, int value) {
+    g_rise_trim.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(2097152);
+    g_knob_changed.store(GetTickCount64());
+}
+
 void on_gear_rules(void*, const char*, int value) {
     g_gear_rules.store(value ? 1 : 0);
     g_page_dirty.fetch_or(256);
@@ -3107,7 +3128,8 @@ DWORD WINAPI saver(LPVOID) {
         if (bits & 262144) put(L"Synth", "LowCut", g_low_cut.load() == 2 ? "2" : g_low_cut.load() ? "1" : "0");
         if (bits & 524288) put(L"Synth", "Fh6Eq", g_fh6_eq.load() ? "1" : "0");
         if (bits & 1048576) put(L"Synth", "ShiftLift", g_shift_lift.load() ? "1" : "0");
-        for (int b = 0; b < 21; ++b) saved += (bits >> b) & 1;
+        if (bits & 2097152) put(L"Synth", "RiseFromIdle", g_rise_trim.load() ? "1" : "0");
+        for (int b = 0; b < 22; ++b) saved += (bits >> b) & 1;
         if (saved && !failed) logf("saved %d setting(s) from the Mods page to SynthWrapper.ini", saved);
         g_knob_changed.compare_exchange_strong(at, 0);  // a change since then keeps its stamp, and is saved next
     }
@@ -3248,6 +3270,16 @@ int add_sound_rows() {
         sl.value       = g_shift_lift.load() ? 1 : 0;
         sl.on_change   = on_shift_lift;
         if (g_api->add_setting(g_mod, &sl)) ++added;
+        FH2Setting rf{};  // the thirty-second build, heard at once
+        rf.size        = sizeof rf;
+        rf.key         = "RiseFromIdle";
+        rf.label       = "Full rise from idle";
+        rf.description = "On: the engine sound goes into the game's mixer a little lower, so the game's compressor "
+                         "leaves its rise from idle to full throttle as FH6 has it (idle quieter, full throttle "
+                         "about the same). Off: at full level, as before.";
+        rf.value       = g_rise_trim.load() ? 1 : 0;
+        rf.on_change   = on_rise_trim;
+        if (g_api->add_setting(g_mod, &rf)) ++added;
         FH2Setting ir{};  // under a set's lowest recorded revs, heard at once
         ir.size        = sizeof ir;
         ir.key         = "IdleRevs";
