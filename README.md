@@ -83,7 +83,9 @@ What it plays, from the FH6 data:
 - 0.9.0: FH6's equalisers. FH6's master mixer has two small tone steps (120 Hz 1.5 dB down, the top up to 2 dB from
   8 kHz) and FH6's car event an equaliser on the player's exhaust (1 kHz half a dB up, the top up to 1.5 dB from
   4.5 kHz). Set against a recording of FH6 they take 1 dB off the gap from 500 Hz to 4 kHz and 2.3 dB above 5 kHz,
-  by which FH6 sounds were duller (`Fh6Eq=1`; `Fh6Eq=0` neither);
+  by which FH6 sounds were duller (`Fh6Eq=1`; `Fh6Eq=0` neither). The rest of that gap, a step from about 350 Hz
+  up, is made up by a shelf of +3.5 dB measured against recordings of FH6 and FH2 (`Fh6Tone=1`, "FH6's brightness" on
+  the Mods page; 0 leaves the tone as the synth makes it);
 - a tunnel boom: the car's own reverb (FH6's `12_PGTunnel` preset, loud) driven by the game's own tunnel send;
 - 0.9.0, off by default: cinematic mode. Every car boomy and loud, the way a film would mix it: the lows lifted,
   the quiet parts brought up, the loud ones driven into a soft ceiling, a bigger tunnel echo with a little of it
@@ -95,7 +97,7 @@ FH6's audio isn't in this repository: it's made from your own FH6 install (see b
 
 `fh2-mods\SynthWrapper\SynthWrapper.ini`, with a note on every key. A car's audio is loaded the first time the car
 is heard (a fraction of a second, in which it plays its FH2 sound) and freed a minute after it was last heard. From 0.8.0 the sound settings are also rows on the
-game's Mods page: a switch for the whole mod (needs a restart), switches for FH6's own mix, its upshift bang, its overrun pops, its cam lope, the recorded cycles' order, the engine's dip on a gear change, its easing off for upshifts, its full rise from idle, the idle at the car's own revs, the steady part-throttle level, the quick revs with the clutch in, the revs catching up in gear, the even level between recordings, the steady choice of recording (off by default), FH6's mix for other drivers' cars, FH6's low cut and cinematic mode (off by default) (0.9.0, heard at once), 22 sliders (overall volume; engine, exhaust, intake,
+game's Mods page: a switch for the whole mod (needs a restart), switches for FH6's own mix, its upshift bang, its overrun pops, its cam lope, the recorded cycles' order, the engine's dip on a gear change, its easing off for upshifts, its full rise from idle, the idle at the car's own revs, the steady part-throttle level, the quick revs with the clutch in, the revs catching up in gear, the even level between recordings, the steady choice of recording (off by default), FH6's mix for other drivers' cars, FH6's low cut, its brightness and cinematic mode (off by default) (0.9.0, heard at once), 22 sliders (overall volume; engine, exhaust, intake,
 turbo, blow-off valve, supercharger, gearbox whine, gear lever, gear crack, limiter, backfires and their follow-ups,
 throttle body, tunnel echo, cabin, reverse tone, the original FH2 sound underneath; engine pitch, turbo pitch, rev
 smoothing; cinematic mode's strength) and three choices (which gearbox whine plays: by the gearbox fitted, one you pick, or by the engine's upgrade as before 0.9; when backfires play; how the rev limiter sounds). With FH6's

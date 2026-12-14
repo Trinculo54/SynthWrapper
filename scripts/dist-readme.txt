@@ -99,6 +99,9 @@ Good to know
     brighter at the top and a touch less boom at 120 Hz, and on your own
     car the exhaust a little crisper. "FH6's equalisers" on the MODS
     page switches that off.
+  - FH6 engine sounds are as bright as FH6 plays them: everything from
+    about 350 Hz up a little stronger. "FH6's brightness" on the MODS
+    page switches that off.
   - "Cinematic mode" on the MODS page (off by default) is not FH6's
     sound: it makes every car boomy and loud, the way a film would mix
     it, with a bigger echo in tunnels and louder bangs and pops.

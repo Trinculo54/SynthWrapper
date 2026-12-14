@@ -588,14 +588,19 @@ static int run_mix() {
             expect("exhaust's at 1 kHz", exhaust.db_at(1000), 0.5, 0.1);
             expect("exhaust's at 4.5 kHz", exhaust.db_at(4500), 0.75, 0.15);
             expect("exhaust's at 12 kHz", exhaust.db_at(12000), 1.4, 0.15);
-            for (int kind : {0, 1}) {
+            const Fh6Eq tone(Fh6Eq::kTone);  // the thirty-third build's brightness
+            expect("brightness at 60 Hz", tone.db_at(60), 0.0, 0.2);
+            expect("brightness at 350 Hz", tone.db_at(350), 1.75, 0.1);
+            expect("brightness at 2 kHz", tone.db_at(2000), 3.5, 0.1);
+            expect("brightness at 12 kHz", tone.db_at(12000), 3.5, 0.05);
+            for (int kind : {0, 1, 2}) {
                 for (double hz : {60.0, 120.0, 1000.0, 4500.0, 8000.0, 12000.0}) {
-                    Fh6Eq eq(kind ? Fh6Eq::kMaster : Fh6Eq::kExhaust);
+                    Fh6Eq eq(kind == 2 ? Fh6Eq::kTone : kind ? Fh6Eq::kMaster : Fh6Eq::kExhaust);
                     std::vector<float> t(4 * 48000);
                     for (size_t i = 0; i < t.size(); i++) t[i] = (float)(0.25 * std::sin(2 * 3.14159265358979 * hz * i / fh6::kRate));
                     for (size_t i = 0; i < t.size(); i += 512) eq.process(t.data() + i, 512, true);
                     char name[80];
-                    snprintf(name, sizeof name, "%s equaliser, a %g Hz tone through it", kind ? "master" : "exhaust", hz);
+                    snprintf(name, sizeof name, "%s equaliser, a %g Hz tone through it", kind == 2 ? "brightness" : kind ? "master" : "exhaust", hz);
                     expect(name, level_db(t), eq.db_at(hz), 0.05);
                 }
             }
@@ -973,7 +978,7 @@ static int run_car(int argc, char** argv) {
     int c_b = col("boost"), c_tr = col("trans_rpm"), c_gr = col("gear_ratio"), c_tu = col("turbo"), c_seg = col("seg");
     if (rows.empty() || c_rpm < 0 || c_thr < 0 || c_cl < 0 || c_g < 0 || c_pt < 0 || c_nt < 0) { fprintf(stderr, "bad inputs csv\n"); return 1; }
     const std::string prefix = argv[5];
-    int level = 1, tl = 1, sl = 0, trl = -1, view = 3, mixon = 1, lmode = 0, bang_on = 1, overrun_on = 1, rules = 1, accdec = 0, gear = 1, cam = -1, lope_on = 1, idle = 1, blend = 1, freerev = 1, farrev = 1, even = 1, trend = 0, other = 0, lowcut = 1, lcorder = 0, eqon = 1;
+    int level = 1, tl = 1, sl = 0, trl = -1, view = 3, mixon = 1, lmode = 0, bang_on = 1, overrun_on = 1, rules = 1, accdec = 0, gear = 1, cam = -1, lope_on = 1, idle = 1, blend = 1, freerev = 1, farrev = 1, even = 1, trend = 0, other = 0, lowcut = 1, lcorder = 0, eqon = 1, toneon = 1;
     double depth = 1, cinema = 0, tin = -1, tout = -1, cgain = -1, cceil = -1, cmake = -1000, csoft = 0;
     int xl = -1, il = -1, slift = 1;
     for (int i = 6; i < argc; i++) {
@@ -1007,6 +1012,7 @@ static int run_car(int argc, char** argv) {
         else if (k == "far") farrev = (int)v;
         else if (k == "even") even = (int)v;
         else if (k == "trend") trend = (int)v;
+        else if (k == "tone") toneon = (int)v;  // FH6's brightness (Fh6Eq::kTone, the thirty-third build) on the groups' sums: 1 on, 0 off
         else if (k == "eq") eqon = (int)v;  // FH6's equalisers (Fh6Eq): 1 the master steps on the groups' sums and the exhaust's on the exhaust part; 0 neither
         else if (k == "lcorder") lcorder = (int)v;  // 1: the low cut after cinematic mode, as the twenty-fourth build had it
         else if (k == "cinema") cinema = v;  // cinematic mode's strength (0: off)
@@ -1213,7 +1219,7 @@ static int run_car(int argc, char** argv) {
     if (cinema > 0 || tin >= 0) {
         for (auto* x : {&sum_e, &sum_i}) {
             fh6::LowCut lc;
-            fh6::Fh6Eq meq;
+            fh6::Fh6Eq meq, mtone{fh6::Fh6Eq::kTone};
             fh6::Cinema cine;
             if (cceil > 0) cine.ceiling = cceil;
             if (cmake > -1000) cine.makeup_db = cmake;
@@ -1231,18 +1237,21 @@ static int run_car(int argc, char** argv) {
                 tv.process(b, B, std::max(tin >= 0 && t >= tin && t < tout ? 1.0 : 0.0, ct.floor));
                 if (lowcut && !lcorder) lc.process(b, B, lowcut == 2 ? 2 : 1);
                 meq.process(b, B, eqon != 0);
+                mtone.process(b, B, toneon != 0);
                 cine.process(b, B, cinema > 0, cinema, 1.0);
                 if (lowcut && lcorder) lc.process(b, B, lowcut == 2 ? 2 : 1);
             }
         }
-    } else if (lowcut || eqon) {
-        // FH6's low cut and master equaliser steps on each group's sum, as the mod has them on each group's sound
+    } else if (lowcut || eqon || toneon) {
+        // FH6's low cut, master equaliser steps and brightness on each group's sum, as the mod has them on each
+        // group's sound
         for (auto* x : {&sum_e, &sum_i}) {
             fh6::LowCut lc;
-            fh6::Fh6Eq meq;
+            fh6::Fh6Eq meq, mtone{fh6::Fh6Eq::kTone};
             for (size_t i = 0; i < rows.size(); i++) {
                 lc.process(x->data() + i * B, B, lowcut == 2 ? 2 : lowcut ? 1 : 0);
                 meq.process(x->data() + i * B, B, eqon != 0);
+                mtone.process(x->data() + i * B, B, toneon != 0);
             }
         }
     }

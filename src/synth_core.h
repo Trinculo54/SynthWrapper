@@ -2262,11 +2262,19 @@ private:
 // Measured against the second recording, both on the render take FH6's extra brightness from +2.4 to +1.4 dB
 // (500 Hz to 4 kHz) and from +2.8 to +0.5 dB (5 kHz up), over eight stretches from idle to 7,700 rpm.
 // Faded in and out over 80 ms, as the low cut is.
+//   - kTone (the thirty-third build, SynthWrapper's own): a high shelf of +3.5 dB from 350 Hz (Q 0.707). FH6 is
+//     brighter than this synth's sound by a step from about 350 Hz up that none of the above accounts for. Against
+//     FH6's third recording of the Integra, at idle, its render is 4 to 6 dB short from 400 Hz up and level below
+//     315 Hz (a shelf of +6 dB at 300 Hz fits that to 0.8 dB); against the second recording, whose bass is 2 to 5 dB
+//     stronger, about 2 dB short; and FH2 recorded with this synth is 3.3 to 3.5 dB under FH6 from 500 Hz to 4 kHz
+//     at idle and at full throttle in absolute terms, where both FH6 recordings agree. +3.5 dB is taken.
 class Fh6Eq {
 public:
-    enum Kind { kExhaust, kMaster };
+    enum Kind { kExhaust, kMaster, kTone };
     explicit Fh6Eq(Kind kind = kMaster) {
-        if (kind == kExhaust) {
+        if (kind == kTone) {
+            add(high_shelf(350, 0.707, 3.5));
+        } else if (kind == kExhaust) {
             add(peak(1000, 0.6, 0.5));
             add(high_shelf(4500, 0.707, 1.5));
         } else {

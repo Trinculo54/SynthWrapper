@@ -372,6 +372,8 @@ std::atomic<int> g_low_cut{1};       // fh6::LowCut on each group's finished sou
 std::atomic<int> g_fh6_eq{1};        // fh6::Fh6Eq: FH6's master equaliser steps where the low cut is, and the
                                      // exhaust's own in the player's car event (that one with FH6's mix on only)
 // ... and two sounds of FH6's event that are made of the car's backfire sounds (with FH6's mix on only)
+std::atomic<int> g_fh6_tone{1};      // fh6::Fh6Eq::kTone (the thirty-third build): 1 = FH6's brightness, a shelf of
+                                     // +3.5 dB from 350 Hz on every group, where the low cut is; 0 = as before
 std::atomic<int> g_shift_bang{1};    // the bang with an upshift at high revs on the throttle
 std::atomic<int> g_overrun{1};       // the pops on the overrun, from 2,000 rpm with the throttle shut
 std::atomic<int> g_cam_lope{1};      // FH6's cam lope: with a race camshaft the exhaust's level dips about twice a
@@ -608,6 +610,7 @@ void load_settings() {
     int low_cut = (int)GetPrivateProfileIntW(L"Synth", L"LowCut", 1, ini.c_str());
     g_low_cut.store(low_cut == 2 ? 2 : low_cut != 0 ? 1 : 0);
     g_fh6_eq.store(GetPrivateProfileIntW(L"Synth", L"Fh6Eq", 1, ini.c_str()) != 0 ? 1 : 0);
+    g_fh6_tone.store(GetPrivateProfileIntW(L"Synth", L"Fh6Tone", 1, ini.c_str()) != 0 ? 1 : 0);
     g_shift_bang.store(GetPrivateProfileIntW(L"Synth", L"ShiftBang", 1, ini.c_str()) != 0 ? 1 : 0);
     g_overrun.store(GetPrivateProfileIntW(L"Synth", L"OverrunPops", 1, ini.c_str()) != 0 ? 1 : 0);
     int cam_lope = (int)GetPrivateProfileIntW(L"Synth", L"CamLope", 1, ini.c_str());
@@ -1012,6 +1015,8 @@ struct SynthInst {
     fh6::LowCut lc, lc_l, lc_r;  // FH6's low cut: the group's sound before cinematic mode, the cabin's two sides
     fh6::LowCut lc_lev;          // ... and the gear lever, which joins after cinematic mode
     fh6::Fh6Eq eq, eq_l, eq_r, eq_lev;  // FH6's master equaliser steps, where the low cut is
+    // FH6's brightness (Fh6Tone), after them
+    fh6::Fh6Eq tone{fh6::Fh6Eq::kTone}, tone_l{fh6::Fh6Eq::kTone}, tone_r{fh6::Fh6Eq::kTone}, tone_lev{fh6::Fh6Eq::kTone};
     std::vector<float> lev;      // the gear lever's sound on its way through the cut
 };
 
@@ -1309,11 +1314,15 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
     const bool eq = g_fh6_eq.load(rx) != 0;
     s->lc.process(s->buf.data(), n, cut);
     s->eq.process(s->buf.data(), n, eq);
+    const bool tone = g_fh6_tone.load(rx) != 0;
+    s->tone.process(s->buf.data(), n, tone);
     if (s->routed) {
         s->lc_l.process(s->bufL.data(), n, cut);
         s->lc_r.process(s->bufR.data(), n, cut);
         s->eq_l.process(s->bufL.data(), n, eq);
         s->eq_r.process(s->bufR.data(), n, eq);
+        s->tone_l.process(s->bufL.data(), n, tone);
+        s->tone_r.process(s->bufR.data(), n, tone);
     }
 
     s->cine.process(s->buf.data(), n, cinematic, knob(K_CINEMA), knob(K_GAIN));
@@ -1341,6 +1350,7 @@ int synth_read(void* state, float* in, float* out, unsigned length, int inchanne
         s->shifter.add(s->lev.data(), n, gain * knob(K_SHIFTER));
         s->lc_lev.process(s->lev.data(), n, cut);
         s->eq_lev.process(s->lev.data(), n, eq);
+        s->tone_lev.process(s->lev.data(), n, tone);
         for (int j = 0; j < n; j++) s->buf[j] += s->lev[j];
     }
 
@@ -2828,6 +2838,9 @@ DWORD WINAPI worker(LPVOID) {
                                    "3 dB at 53 Hz, nothing from 80 Hz up"
                                  : "the low end is left as FH2's mixer has it, which measured in game is within "
                                    "about 2 dB of FH6's own");
+    logf("FH6's brightness %s (Fh6Tone): %s", g_fh6_tone.load() ? "on" : "off",
+         g_fh6_tone.load() ? "every FH6 sound 3.5 dB stronger from about 350 Hz up, as recordings of FH6 have it"
+                           : "the sound's tone as the synth makes it");
     logf("FH6's equalisers %s (Fh6Eq): %s", g_fh6_eq.load() ? "on" : "off",
          g_fh6_eq.load() ? (g_fh6_mix.load() ? "FH6's master steps on every car (120 Hz 1.5 dB down, the top up to 2 dB "
                                                "from 8 kHz) and the exhaust's own on the player's car (1 kHz half a dB "
@@ -2928,7 +2941,7 @@ DWORD WINAPI worker(LPVOID) {
 // the ini to the saver thread, which writes a second after the last change, so a held stick is one write.
 
 std::atomic<int> g_enabled_next{1};
-std::atomic<int> g_page_dirty{0};  // bit 0 Enabled, bit 1 TransmissionLevel, bit 2 BackfireSource, 3 Fh6Mix, 4 LimiterMode, 5 ShiftBang, 6 OverrunPops, 7 GrainRules, 8 GearRules, 9 CamLope, 10 IdleRevs, 11 ChangeoverLevel, 12 FreeRevs, 13 RevCatchUp, 14 CrossfadeLevel, 15 RateTrend, 16 Cinematic, 17 OtherCarsMix, 18 LowCut, 19 Fh6Eq, 20 ShiftLift, 21 RiseFromIdle
+std::atomic<int> g_page_dirty{0};  // bit 0 Enabled, bit 1 TransmissionLevel, bit 2 BackfireSource, 3 Fh6Mix, 4 LimiterMode, 5 ShiftBang, 6 OverrunPops, 7 GrainRules, 8 GearRules, 9 CamLope, 10 IdleRevs, 11 ChangeoverLevel, 12 FreeRevs, 13 RevCatchUp, 14 CrossfadeLevel, 15 RateTrend, 16 Cinematic, 17 OtherCarsMix, 18 LowCut, 19 Fh6Eq, 20 ShiftLift, 21 RiseFromIdle, 22 Fh6Tone
 
 void on_knob(void* user, const char*, float value) {
     int k = static_cast<int>(reinterpret_cast<intptr_t>(user));
@@ -2975,6 +2988,12 @@ void on_low_cut(void*, const char*, int value) {
     if (int now = g_low_cut.load()) was = now;
     g_low_cut.store(value ? was : 0);
     g_page_dirty.fetch_or(262144);
+    g_knob_changed.store(GetTickCount64());
+}
+
+void on_fh6_tone(void*, const char*, int value) {
+    g_fh6_tone.store(value ? 1 : 0);
+    g_page_dirty.fetch_or(4194304);
     g_knob_changed.store(GetTickCount64());
 }
 
@@ -3129,7 +3148,8 @@ DWORD WINAPI saver(LPVOID) {
         if (bits & 524288) put(L"Synth", "Fh6Eq", g_fh6_eq.load() ? "1" : "0");
         if (bits & 1048576) put(L"Synth", "ShiftLift", g_shift_lift.load() ? "1" : "0");
         if (bits & 2097152) put(L"Synth", "RiseFromIdle", g_rise_trim.load() ? "1" : "0");
-        for (int b = 0; b < 22; ++b) saved += (bits >> b) & 1;
+        if (bits & 4194304) put(L"Synth", "Fh6Tone", g_fh6_tone.load() ? "1" : "0");
+        for (int b = 0; b < 23; ++b) saved += (bits >> b) & 1;
         if (saved && !failed) logf("saved %d setting(s) from the Mods page to SynthWrapper.ini", saved);
         g_knob_changed.compare_exchange_strong(at, 0);  // a change since then keeps its stamp, and is saved next
     }
@@ -3198,6 +3218,17 @@ int add_sound_rows() {
                         "Off: as before.";
         r.value       = g_fh6_eq.load() ? 1 : 0;
         r.on_change   = on_fh6_eq;
+        if (g_api->add_setting(g_mod, &r)) ++added;
+    }
+    {  // the thirty-third build: FH6's brightness, heard at once
+        FH2Setting r{};
+        r.size        = sizeof r;
+        r.key         = "Fh6Tone";
+        r.label       = "FH6's brightness";
+        r.description = "Gives FH6 engine sounds the brighter tone FH6 itself has: everything from about 350 Hz up "
+                        "3.5 dB stronger, measured against recordings of FH6. Off: as before.";
+        r.value       = g_fh6_tone.load() ? 1 : 0;
+        r.on_change   = on_fh6_tone;
         if (g_api->add_setting(g_mod, &r)) ++added;
     }
     {  // 0.9.0: cinematic mode, heard at once
