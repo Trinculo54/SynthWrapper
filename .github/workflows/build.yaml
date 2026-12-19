@@ -40,7 +40,8 @@ jobs:
 
       - name: Check the zip's files
         run: |
-          for f in fh2-mods/SynthWrapper.dll fh2-mods/SynthWrapper/SynthWrapper.ini README.txt LICENSE.txt; do
+          for f in fh2-mods/SynthWrapper.dll fh2-mods/SynthWrapper/SynthWrapper.ini README.txt LICENSE.txt \
+                   tools/fh6_grains_to_fh2.py tools/make_manifest.py; do
             [ -f "dist/$f" ] || { echo "::error::dist/$f is missing."; exit 1; }
           done
 

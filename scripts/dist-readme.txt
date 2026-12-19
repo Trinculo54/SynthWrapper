@@ -32,6 +32,27 @@ with azimuth.exe), so that you have:
 Updating: copy SynthWrapper.dll only, and keep your SynthWrapper.ini, or
 your volume settings go back to the defaults.
 
+The tools folder is not for the game: it holds the two scripts that make
+a car's sound from your own FH6 files (see below). You don't need to copy
+it into your Azimuth folder.
+
+
+With the FH2 Car Converter
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The FH2 Car Converter (https://github.com/Trinculo54/FH2-Car-Converter)
+gives FH6 cars their own engine sound with this mod. Unpack this zip into
+a folder of its own and keep it as it is, then set the converter's
+SynthWrapper.dll setting to the fh2-mods\SynthWrapper.dll in that folder.
+The converter copies the DLL into your Azimuth folder itself, and finds
+the scripts it runs in the tools folder beside fh2-mods:
+
+    <this zip's folder>\fh2-mods\SynthWrapper.dll
+    <this zip's folder>\tools\fh6_grains_to_fh2.py
+    <this zip's folder>\tools\make_manifest.py
+
+The scripts need Python 3 with numpy, as the converter does.
+
 
 Settings
 ~~~~~~~~

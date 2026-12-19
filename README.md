@@ -11,7 +11,9 @@ their FH2 sound, and the game's files are never touched.
 **No game audio is in this repository or in the mod's zip.** A car's sound is made from your own FH6 install (see
 [Making a car's sound from FH6](#making-a-cars-sound-from-fh6)).
 
-Status: 0.9.0. There is no release zip yet, so for now it is built from source (see [Build](#build)). GPL-3.0.
+Status: 0.9.0, the first release. Download the zip from
+[Releases](https://github.com/Trinculo54/SynthWrapper/releases), or build it from source (see [Build](#build)).
+GPL-3.0.
 
 ## How it works
 
@@ -70,8 +72,18 @@ fh2-mods\SynthWrapper\SynthWrapper.ini
 When updating, copy the DLL only and keep your ini, or your settings go back to the defaults. To uninstall, delete
 the DLL and the `fh2-mods\SynthWrapper` folder.
 
+The zip's `tools` folder isn't for the game: it holds the two scripts that make a car's sound (see
+[Making a car's sound from FH6](#making-a-cars-sound-from-fh6)).
+
 A car's sound is loaded the first time the car is heard (a fraction of a second, in which it plays its FH2 sound) and
 freed a minute after it was last heard.
+
+### With the FH2 Car Converter
+
+The [FH2 Car Converter](https://github.com/Trinculo54/FH2-Car-Converter) gives FH6 cars their own engine sound with
+SynthWrapper. Unpack the zip into a folder of its own and set the converter's **SynthWrapper.dll** setting to the
+`fh2-mods\SynthWrapper.dll` in it. The converter copies the DLL into your Azimuth folder itself, and runs the scripts
+in the `tools` folder one level above the DLL's. The scripts need Python 3 with numpy, as the converter does.
 
 ## Settings
 

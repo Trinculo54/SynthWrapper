@@ -18,4 +18,8 @@ cp "$root/build/SynthWrapper.dll" "$root/dist/fh2-mods/"
 sed 's/$/\r/' "$root/ini/SynthWrapper.ini" > "$root/dist/fh2-mods/SynthWrapper/SynthWrapper.ini"
 sed 's/$/\r/' "$root/scripts/dist-readme.txt" > "$root/dist/README.txt"
 sed 's/$/\r/' "$root/LICENSE" > "$root/dist/LICENSE.txt"
-ls -l "$root/build" "$root/dist" "$root/dist/fh2-mods"
+# the scripts that make a car's sound, one folder above the DLL's: the FH2 Car Converter looks for them in
+# <the DLL's folder>\..\tools
+mkdir -p "$root/dist/tools"
+cp "$root/tools/fh6_grains_to_fh2.py" "$root/tools/make_manifest.py" "$root/dist/tools/"
+ls -l "$root/build" "$root/dist" "$root/dist/fh2-mods" "$root/dist/tools"
